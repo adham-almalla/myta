@@ -1,0 +1,821 @@
+// Myta: the Mac app for Myta glasses (Meta glasses owned by this Mac). A window and a menu bar icon over the `visor` command.
+// One button imports everything over the glasses' own Wi-Fi; the glasses icon is red until it is done, then green.
+import AppKit
+import QuickLookThumbnailing
+import SwiftUI
+
+let home = FileManager.default.homeDirectoryForCurrentUser
+let visorCommand = home.appendingPathComponent("visor-mac/visor")
+let destination = home.appendingPathComponent("Pictures/Myta")
+
+// Myta blue, from the logo.
+let accent = Color(red: 0.33, green: 0.27, blue: 1.0)
+let doneGreen = Color(red: 0.2, green: 0.8, blue: 0.4)
+let notDoneRed = Color(red: 0.95, green: 0.27, blue: 0.27)
+
+enum Phase { case idle, working, done, failed }
+
+@MainActor
+final class Model: ObservableObject {
+    @Published var phase = Phase.idle
+    @Published var message = "Ready"
+    @Published var detail = ""
+    @Published var progress: Double?
+    @Published var battery: String?
+    @Published var files: [URL] = []
+    @Published var deleteAfter = UserDefaults.standard.object(forKey: "deleteAfter") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(deleteAfter, forKey: "deleteAfter") }
+    }
+
+    private var process: Process?
+    private var toImport = 0
+    private var saved = 0
+    private var received = 0
+    private var deleted = 0
+    private var lastError: String?
+    private var stopped = false
+    /// What the running `visor` command is: import, check, backup or restore.
+    private var job = "import"
+
+    /// The settings sheet holds the glasses while it is open, so nothing else may connect.
+    @Published var settingsOpen = false
+    /// Setup on show: the first time (this Mac owns no glasses yet), or from the Ownership menu.
+    @Published var showSetup = !ownsGlasses()
+    var busy: Bool { phase == .working || settingsOpen }
+    var light: Color { phase == .done ? doneGreen : notDoneRed }
+
+    init() {
+        try? FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        refreshFiles()
+    }
+
+    /// The one button: connect, bring everything new over the glasses' own Wi-Fi, and clear them if asked.
+    func importAll() {
+        job = "import"
+        start(["import", "--softap"] + (deleteAfter ? ["--delete"] : []), "Looking for your glasses")
+    }
+
+    func checkBattery() {
+        guard process == nil else { return }
+        job = "check"
+        start(["status"], "Checking your glasses")
+    }
+
+    /// Saves this Mac's ownership of the glasses (the owner key) to a file the user picks.
+    func backUp(to file: URL) {
+        guard process == nil else { return }
+        job = "backup"
+        start(["backup", file.path], "Saving ownership")
+    }
+
+    /// Takes ownership from a backup file, then finds the glasses over Bluetooth. No Meta login.
+    func restore(from file: URL) {
+        guard process == nil else { return }
+        job = "restore"
+        start(["restore", file.path], "Restoring ownership")
+    }
+
+    func stop() {
+        stopped = true
+        process?.terminate()
+    }
+
+    func openFolder() {
+        NSWorkspace.shared.open(destination)
+    }
+
+    func refreshFiles() {
+        let keys: [URLResourceKey] = [.contentModificationDateKey]
+        let found = (try? FileManager.default.contentsOfDirectory(at: destination, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])) ?? []
+        files = found
+            .filter { ["mp4", "mov", "heic", "jpg", "jpeg"].contains($0.pathExtension.lowercased()) }
+            .sorted { modified($0) > modified($1) }
+    }
+
+    private func modified(_ url: URL) -> Date {
+        (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+    }
+
+    private func start(_ args: [String], _ first: String) {
+        guard process == nil else { return }
+        phase = .working
+        message = first
+        detail = ""
+        progress = nil
+        toImport = 0
+        saved = 0
+        received = 0
+        deleted = 0
+        lastError = nil
+        stopped = false
+
+        let p = Process()
+        p.executableURL = visorCommand
+        p.arguments = args
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = pipe
+        let reader = LineReader { line in Task { @MainActor in self.handle(line) } }
+        pipe.fileHandleForReading.readabilityHandler = { reader.feed($0.availableData) }
+        p.terminationHandler = { done in
+            pipe.fileHandleForReading.readabilityHandler = nil
+            reader.flush()
+            let status = done.terminationStatus
+            Task { @MainActor in self.finish(status) }
+        }
+        do {
+            try p.run()
+            process = p
+        } catch {
+            phase = .failed
+            message = "Could not start: \(error.localizedDescription)"
+        }
+    }
+
+    private func finish(_ status: Int32) {
+        process = nil
+        progress = nil
+        refreshFiles()
+        if stopped {
+            phase = .idle
+            message = "Stopped"
+            detail = ""
+        } else if status == 0 && job == "check" {
+            phase = .idle
+            message = "Glasses connected"
+            detail = battery.map { "Battery \($0)" } ?? ""
+        } else if status == 0 && job == "backup" {
+            phase = .idle
+            message = "Ownership saved"
+            detail = "Keep that file private: whoever has it can control your glasses."
+        } else if status == 0 && job == "restore" {
+            phase = .idle
+            message = "Ownership restored"
+            detail = "This Mac now owns your glasses. Ready to import."
+        } else if status == 0 {
+            phase = .done
+            message = saved > 0 ? "Imported \(saved) \(saved == 1 ? "file" : "files")" : "All done, nothing new"
+            detail = deleted > 0 ? "Cleared \(deleted) from the glasses" : ""
+        } else {
+            phase = .failed
+            message = "Did not finish"
+            detail = lastError ?? "Take the glasses out of the case, keep them near the Mac and try again."
+        }
+    }
+
+    private func handle(_ raw: String) {
+        let line = raw.trimmingCharacters(in: .whitespaces)
+        if line.isEmpty { return }
+        if line.hasPrefix("error:") {
+            lastError = plain(String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces))
+        } else if line.hasPrefix("Looking for your glasses over Bluetooth") {
+            message = "Looking for your glasses"
+        } else if line.hasPrefix("Did not see the glasses now") {
+            detail = "Did not see the glasses just now; kept the ones this Mac knew."
+        } else if line.hasPrefix("Waiting for the glasses") {
+            message = "Looking for your glasses"
+        } else if line.hasPrefix("Not reached yet") {
+            detail = "Take them out of the case and keep them near the Mac"
+        } else if line.hasPrefix("Connecting to") {
+            message = "Connecting"
+        } else if line.hasPrefix("battery ") {
+            battery = String(line.dropFirst(8))
+        } else if let n = number(in: line, before: " to import") {
+            toImport = n
+            message = n == 0 ? "Nothing new on your glasses" : "\(n) new \(n == 1 ? "capture" : "captures") to bring over"
+        } else if line.hasPrefix("Asking the glasses to start") {
+            message = "Turning on the glasses' Wi-Fi"
+        } else if line.hasPrefix("Joining ") {
+            message = "Joining the glasses' Wi-Fi"
+        } else if line.hasPrefix("Connected over Wi-Fi") {
+            message = "Copying"
+            progress = 0
+        } else if line.hasPrefix("Over Bluetooth") {
+            message = "Copying over Bluetooth (slow)"
+            progress = 0
+        } else if line.hasPrefix("received ") {
+            received += 1
+            message = "Copying"
+            detail = "\(received) of \(max(toImport, received)) copied"
+            progress = toImport > 0 ? Double(received) / Double(toImport) : nil
+        } else if line.hasPrefix("Finishing ") {
+            message = line.contains("steadying") ? "Steadying video" : "Finishing"
+            progress = 0
+        } else if line.range(of: #"^\d+% finished"#, options: .regularExpression) != nil, let pct = Double(line.prefix { $0.isNumber }) {
+            progress = pct / 100
+        } else if line.hasPrefix("saved ") {
+            saved += 1
+            message = "Saving"
+            detail = "\(saved) of \(max(toImport, saved)) ready"
+            progress = toImport > 0 ? Double(saved) / Double(toImport) : nil
+            refreshFiles()
+        } else if line.contains(" saved; "), let part = transferFraction(line) {
+            progress = toImport > 0 ? (Double(received) + part) / Double(toImport) : part
+        } else if line.range(of: #"^\d+% of "#, options: .regularExpression) != nil, let pct = Double(line.prefix { $0.isNumber }) {
+            progress = toImport > 0 ? (Double(received) + pct / 100) / Double(toImport) : pct / 100
+        } else if line.hasPrefix("Deleting ") {
+            message = "Clearing the glasses"
+            progress = nil
+        } else if line.hasPrefix("deleted ") {
+            deleted += 1
+        } else if line.hasPrefix("The Wi-Fi link dropped") || line.hasPrefix("The glasses went away") {
+            detail = "Connection dropped"
+        }
+    }
+
+    /// The number just before [suffix], as in "3 captures on the glasses, 2 to import".
+    private func number(in line: String, before suffix: String) -> Int? {
+        guard line.hasSuffix(suffix) else { return nil }
+        return Int(line.dropLast(suffix.count).split(separator: " ").last ?? "")
+    }
+
+    /// "1/2 saved; 71 KB of 7.1 MB at 23 KB/s": how far the file in flight is.
+    private func transferFraction(_ line: String) -> Double? {
+        guard let rest = line.components(separatedBy: " saved; ").last else { return nil }
+        let sides = rest.components(separatedBy: " at ").first?.components(separatedBy: " of ") ?? []
+        guard sides.count >= 2, let got = bytes(sides[0]), let all = bytes(sides[1].components(separatedBy: ",").first ?? ""), all > 0 else { return nil }
+        return min(got / all, 1)
+    }
+
+    private func bytes(_ text: String) -> Double? {
+        let parts = text.trimmingCharacters(in: .whitespaces).split(separator: " ")
+        guard parts.count == 2, let value = Double(parts[0]) else { return nil }
+        switch parts[1] {
+        case "B": return value
+        case "KB": return value * 1024
+        case "MB": return value * 1024 * 1024
+        case "GB": return value * 1024 * 1024 * 1024
+        default: return nil
+        }
+    }
+
+    /// The command's errors name commands; the window has buttons instead.
+    private func plain(_ text: String) -> String {
+        text.components(separatedBy: ". See bridge.log").first ?? text
+    }
+}
+
+/// Splits a pipe's bytes into lines.
+final class LineReader: @unchecked Sendable {
+    private var buffer = Data()
+    private let lock = NSLock()
+    private let emit: (String) -> Void
+
+    init(_ emit: @escaping (String) -> Void) { self.emit = emit }
+
+    func feed(_ data: Data) {
+        lock.lock()
+        buffer.append(data)
+        var lines: [String] = []
+        while let end = buffer.firstIndex(of: 0x0A) {
+            lines.append(String(decoding: buffer[buffer.startIndex..<end], as: UTF8.self))
+            buffer.removeSubrange(buffer.startIndex...end)
+        }
+        lock.unlock()
+        lines.forEach(emit)
+    }
+
+    func flush() {
+        lock.lock()
+        let rest = String(decoding: buffer, as: UTF8.self)
+        buffer.removeAll()
+        lock.unlock()
+        if !rest.isEmpty { emit(rest) }
+    }
+}
+
+// MARK: Window
+
+struct MainView: View {
+    @EnvironmentObject var model: Model
+    @State private var pulse = false
+    @State private var showSettings = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Spacer(minLength: 24)
+            bigButton
+            if model.busy {
+                Text(model.message)
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(height: 40)
+                    .padding(.top, 22)
+            } else {
+                importButton
+                .frame(height: 40)
+                .padding(.top, 22)
+            }
+            // Once a run ends, how it went shows under the Import button.
+            let note = model.busy || model.phase == .idle ? model.detail : [model.message, model.detail].filter { !$0.isEmpty }.joined(separator: " · ")
+            Text(note.isEmpty ? " " : note)
+                .font(.system(size: 13))
+                .foregroundStyle(.white.opacity(0.55))
+                .multilineTextAlignment(.center)
+                .padding(.top, 4)
+                .padding(.horizontal, 40)
+            progressBar.padding(.top, 16)
+            controls.padding(.top, 20)
+            Spacer(minLength: 24)
+            gallery
+        }
+        // Files moved or deleted in Finder drop off the strip when the window comes back.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.refreshFiles() }
+        .frame(minWidth: 560, minHeight: 680)
+        .sheet(isPresented: $showSettings) { SettingsSheet(busy: $model.settingsOpen) }
+        .background(Color.black)
+        .preferredColorScheme(.dark)
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            MytaLogo().frame(height: 46)
+            Spacer()
+            if let battery = model.battery {
+                Label(battery, systemImage: "battery.75percent")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.white.opacity(0.7))
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 18)
+    }
+
+    /// Apple's Liquid Glass button, tinted red or green with the glow.
+    @ViewBuilder private var importButton: some View {
+        let button = Button { model.importAll() } label: {
+            Text("Import")
+                .font(.system(size: 17, weight: .semibold))
+                .frame(width: 140)
+        }
+        .buttonBorderShape(.capsule)
+        .controlSize(.extraLarge)
+        .tint(model.light.opacity(0.75))
+        .keyboardShortcut(.defaultAction)
+        if #available(macOS 26, *) {
+            button.buttonStyle(.glassProminent)
+        } else {
+            button.buttonStyle(.borderedProminent)
+        }
+    }
+
+    private var bigButton: some View {
+        Button {
+            if !model.busy { model.importAll() }
+        } label: {
+            ZStack {
+                // The glasses photo alone: its glow (brand/glasses-halo.png) in red or green under the frames (brand/glasses.png).
+                if let glasses = NSImage(named: "glasses"), let halo = NSImage(named: "glasses-halo") {
+                    let width: CGFloat = 250
+                    Image(nsImage: halo)
+                        .resizable()
+                        .renderingMode(.template)
+                        .scaledToFit()
+                        .frame(width: width)
+                        .foregroundStyle(model.light)
+                        .opacity(model.phase == .working && pulse ? 0.4 : 1)
+                    Image(nsImage: glasses)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: width)
+                } else {
+                    Image(systemName: "eyeglasses")
+                        .font(.system(size: 76, weight: .medium))
+                        .foregroundStyle(.white)
+                }
+                if model.phase == .done {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 30, weight: .semibold))
+                        .foregroundStyle(.white, doneGreen)
+                        .offset(y: 78)
+                        .transition(.scale.combined(with: .opacity))
+                }
+            }
+            .frame(height: 190)
+            .contentShape(Rectangle())
+            .animation(.easeInOut(duration: 0.35), value: model.phase)
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
+        .help(model.busy ? "Working…" : "Import everything new from your glasses")
+        .onAppear {
+            withAnimation(.easeOut(duration: 1.4).repeatForever(autoreverses: true)) { pulse = true }
+        }
+    }
+
+    @ViewBuilder private var progressBar: some View {
+        if let progress = model.progress {
+            ProgressView(value: progress)
+                .tint(accent)
+                .frame(width: 280)
+        } else if model.busy {
+            ProgressView().controlSize(.small)
+        } else {
+            Color.clear.frame(height: 6)
+        }
+    }
+
+    private var controls: some View {
+        VStack(spacing: 16) {
+            Toggle("Delete from glasses after import", isOn: $model.deleteAfter)
+                .toggleStyle(.switch)
+                .foregroundStyle(.white.opacity(0.85))
+                .disabled(model.busy)
+            HStack(spacing: 12) {
+                Button { model.openFolder() } label: {
+                    Label("Open folder", systemImage: "folder")
+                }
+                Button { model.checkBattery() } label: {
+                    Label("Check glasses", systemImage: "battery.75percent")
+                }
+                .disabled(model.busy)
+                Button { showSettings = true } label: {
+                    Label("Settings", systemImage: "gearshape")
+                }
+                .disabled(model.busy)
+                Menu {
+                    Button("Back up ownership…") { backUp() }
+                    Button("Restore ownership…") { restore() }
+                    Divider()
+                    Button("Set up glasses…") { model.showSetup = true }
+                } label: {
+                    Label("Ownership", systemImage: "key")
+                }
+                .fixedSize()
+                .disabled(model.busy)
+                if model.busy {
+                    Button(role: .cancel) { model.stop() } label: {
+                        Label("Stop", systemImage: "stop.fill")
+                    }
+                }
+            }
+            .controlSize(.large)
+            .tint(accent)
+        }
+    }
+
+    private func backUp() {
+        let panel = NSSavePanel()
+        panel.title = "Back up ownership"
+        panel.message = "This file lets any Mac use your glasses without a Meta login. Keep it private, like a password."
+        panel.nameFieldStringValue = "Myta Ownership.mytakey"
+        panel.directoryURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        model.backUp(to: url)
+    }
+
+    private func restore() {
+        let panel = NSOpenPanel()
+        panel.title = "Restore ownership"
+        panel.message = "Pick your Myta ownership backup. Keep the glasses out of the case and near this Mac."
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        model.restore(from: url)
+    }
+
+    private var gallery: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Imported").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white.opacity(0.6))
+                Spacer()
+                Text("\(model.files.count)").font(.system(size: 13)).foregroundStyle(.white.opacity(0.4))
+            }
+            if model.files.isEmpty {
+                Text("Nothing yet").font(.system(size: 13)).foregroundStyle(.white.opacity(0.35)).frame(maxWidth: .infinity, minHeight: 90)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(spacing: 10) {
+                        ForEach(model.files, id: \.self) { Thumb(url: $0) }
+                    }
+                }
+                .frame(height: 120)
+            }
+        }
+        .padding(18)
+        .background(Color.white.opacity(0.06))
+    }
+}
+
+struct Thumb: View {
+    let url: URL
+    @State private var image: NSImage?
+
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            Group {
+                if let image {
+                    Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
+                } else {
+                    Color.white.opacity(0.08)
+                }
+            }
+            .frame(width: 90, height: 120)
+            .clipped()
+            if ["mp4", "mov"].contains(url.pathExtension.lowercased()) {
+                Image(systemName: "play.fill").font(.system(size: 11)).foregroundStyle(.white).padding(6)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .onTapGesture { NSWorkspace.shared.open(url) }
+        .help(url.lastPathComponent)
+        .task(id: url) {
+            let request = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: 180, height: 240), scale: 2, representationTypes: .thumbnail)
+            if let rep = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request) {
+                image = rep.nsImage
+            }
+        }
+    }
+}
+
+/// The Myta logo with "GLASSES" under it, white on dark (brand/myta-logo-dark.png in the app's resources).
+struct MytaLogo: View {
+    var body: some View {
+        if let image = NSImage(named: "myta-logo-dark") {
+            Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
+        } else {
+            Text("myta").font(.system(size: 22, weight: .bold)).foregroundStyle(.white)
+        }
+    }
+}
+
+// MARK: Settings
+
+struct SettingOption: Decodable, Hashable { let value: String; let label: String }
+
+struct SettingItem: Decodable, Identifiable {
+    let key: String
+    let label: String
+    let note: String?
+    let group: String
+    let pending: Bool
+    let kept: Bool
+    let type: String
+    let on: Bool?
+    let value: StringOrNumber?
+    let options: [SettingOption]?
+    let min: Double?
+    let max: Double?
+    let step: Double?
+    let unit: String?
+    var id: String { key }
+}
+
+/// Choices come as text, ranges as numbers.
+enum StringOrNumber: Decodable {
+    case text(String), number(Double)
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let d = try? c.decode(Double.self) { self = .number(d) } else { self = .text(try c.decode(String.self)) }
+    }
+    var text: String { if case .text(let t) = self { return t }; if case .number(let d) = self { return String(d) }; return "" }
+    var number: Double { if case .number(let d) = self { return d }; return Double(text) ?? 0 }
+}
+
+struct SettingsSnapshot: Decodable { let reading: Bool; let problem: String; let items: [SettingItem] }
+
+/// Runs `visor settings` while the sheet is open: its `@settings` lines are the list, and changes go to its stdin.
+@MainActor
+final class GlassesSettingsModel: ObservableObject {
+    @Published var items: [SettingItem] = []
+    @Published var status = "Connecting to your glasses…"
+    @Published var loaded = false
+    @Published var failed = false
+    private var process: Process?
+    private var input: FileHandle?
+
+    func start() {
+        guard process == nil else { return }
+        let p = Process()
+        p.executableURL = visorCommand
+        p.arguments = ["settings"]
+        let out = Pipe(), inp = Pipe()
+        p.standardOutput = out
+        p.standardError = out
+        p.standardInput = inp
+        let reader = LineReader { line in Task { @MainActor in self.handle(line) } }
+        out.fileHandleForReading.readabilityHandler = { reader.feed($0.availableData) }
+        p.terminationHandler = { done in
+            out.fileHandleForReading.readabilityHandler = nil
+            let ok = done.terminationStatus == 0
+            Task { @MainActor in
+                self.process = nil
+                if !self.loaded || !ok {
+                    self.failed = true
+                    self.status = "Could not reach your glasses. Take them out of the case and try again."
+                }
+            }
+        }
+        do {
+            try p.run()
+            process = p
+            input = inp.fileHandleForWriting
+        } catch {
+            failed = true
+            status = "Could not start: \(error.localizedDescription)"
+        }
+    }
+
+    func stop() {
+        try? input?.close()
+        input = nil
+        let p = process
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { if p?.isRunning == true { p?.terminate() } }
+    }
+
+    func send(_ line: String) {
+        input?.write((line + "\n").data(using: .utf8)!)
+    }
+
+    private func handle(_ line: String) {
+        if line.hasPrefix("@settings "), let data = line.dropFirst(10).data(using: .utf8),
+           let snapshot = try? JSONDecoder().decode(SettingsSnapshot.self, from: data) {
+            items = snapshot.items
+            loaded = true
+            status = snapshot.problem.isEmpty ? "" : snapshot.problem
+        } else if line.hasPrefix("error:") {
+            status = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces)
+        } else if !loaded, line.contains("link: ready") {
+            status = "Reading settings…"
+        }
+    }
+}
+
+struct SettingsSheet: View {
+    @Binding var busy: Bool
+    @StateObject private var settings = GlassesSettingsModel()
+    @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
+
+    private var groups: [(String, [SettingItem])] {
+        let shown = search.isEmpty ? settings.items : settings.items.filter { $0.label.localizedCaseInsensitiveContains(search) || $0.group.localizedCaseInsensitiveContains(search) }
+        var order: [String] = []
+        var byGroup: [String: [SettingItem]] = [:]
+        for item in shown {
+            if byGroup[item.group] == nil { order.append(item.group) }
+            byGroup[item.group, default: []].append(item)
+        }
+        return order.map { ($0, byGroup[$0]!) }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Glasses settings").font(.system(size: 17, weight: .semibold))
+                Spacer()
+                if settings.loaded { TextField("Search", text: $search).textFieldStyle(.roundedBorder).frame(width: 180) }
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+            .padding(16)
+            Divider()
+            if !settings.loaded {
+                VStack(spacing: 14) {
+                    if !settings.failed { ProgressView() }
+                    Text(settings.status).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(30)
+            } else {
+                Form {
+                    ForEach(groups, id: \.0) { group, items in
+                        Section(group) {
+                            ForEach(items) { SettingRow(item: $0, send: settings.send) }
+                        }
+                    }
+                }
+                .formStyle(.grouped)
+            }
+        }
+        .frame(width: 560, height: 640)
+        .preferredColorScheme(.dark)
+        .onAppear { busy = true; settings.start() }
+        .onDisappear { settings.stop(); busy = false }
+    }
+}
+
+struct SettingRow: View {
+    let item: SettingItem
+    let send: (String) -> Void
+    @State private var slider: Double = 0
+    @State private var choice: String = ""
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.label)
+                if let note = item.note { Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+            }
+            Spacer(minLength: 12)
+            if item.pending { ProgressView().controlSize(.small) }
+            if item.kept { Image(systemName: "exclamationmark.triangle").foregroundStyle(.yellow).help("The glasses kept their old value") }
+            control
+        }
+    }
+
+    @ViewBuilder private var control: some View {
+        switch item.type {
+        case "toggle":
+            Toggle("", isOn: Binding(get: { item.on ?? false }, set: { send("toggle \(item.key) \($0 ? "on" : "off")") }))
+                .labelsHidden().toggleStyle(.switch)
+        case "choice":
+            let options = item.options ?? []
+            let current = item.value?.text ?? ""
+            Picker("", selection: Binding(get: { current }, set: { send("set \(item.key) \($0)") })) {
+                if !options.contains(where: { $0.value == current }) { Text("Default").tag(current) }
+                ForEach(options, id: \.value) { Text($0.label).tag($0.value) }
+            }
+            .labelsHidden()
+            .frame(maxWidth: 220)
+        case "range":
+            HStack {
+                Slider(value: $slider, in: (item.min ?? 0)...(item.max ?? 100), step: item.step ?? 1) { editing in
+                    if !editing { send("set \(item.key) \(clean(slider))") }
+                }
+                .frame(width: 150)
+                Text(clean(slider) + (item.unit.map { $0.isEmpty ? "" : " \($0)" } ?? "")).monospacedDigit().frame(width: 50, alignment: .trailing)
+            }
+            .onAppear { slider = item.value?.number ?? 0 }
+            .onChange(of: item.value?.number) { _, v in slider = v ?? slider }
+        default:
+            EmptyView()
+        }
+    }
+
+    private func clean(_ v: Double) -> String { v == v.rounded() ? String(Int(v)) : String(format: "%.1f", v) }
+}
+
+// MARK: Menu bar
+
+struct MenuContent: View {
+    @EnvironmentObject var model: Model
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Text(model.message)
+        if !model.detail.isEmpty { Text(model.detail) }
+        Divider()
+        Button("Import everything") { model.importAll() }.disabled(model.busy)
+        Button("Open folder") { model.openFolder() }
+        Button("Open Myta") {
+            openWindow(id: "main")
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        Divider()
+        Button("Quit Myta") { NSApp.terminate(nil) }
+    }
+}
+
+func glassesIcon(_ color: NSColor) -> NSImage {
+    let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .semibold).applying(.init(paletteColors: [color]))
+    let image = NSImage(systemSymbolName: "eyeglasses", accessibilityDescription: "Myta")?.withSymbolConfiguration(config) ?? NSImage()
+    image.isTemplate = false
+    return image
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    var model: Model?
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+    func applicationWillTerminate(_ notification: Notification) {
+        MainActor.assumeIsolated { model?.stop() }
+    }
+}
+
+/// Setup until this Mac owns glasses, then the main window.
+struct RootView: View {
+    @EnvironmentObject var model: Model
+
+    var body: some View {
+        if model.showSetup {
+            SetupView(finish: {
+                model.showSetup = !ownsGlasses()
+                model.message = "Ready"
+                model.detail = ""
+            }, canClose: ownsGlasses())
+        } else {
+            MainView()
+        }
+    }
+}
+
+@main
+struct MytaApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
+    @StateObject private var model = Model()
+
+    var body: some Scene {
+        Window("Myta", id: "main") {
+            RootView()
+                .environmentObject(model)
+                .onAppear { delegate.model = model }
+        }
+        .windowResizability(.contentMinSize)
+        .defaultSize(width: 520, height: 720)
+
+        MenuBarExtra {
+            MenuContent().environmentObject(model)
+        } label: {
+            Image(nsImage: glassesIcon(model.phase == .done ? NSColor(doneGreen) : NSColor(notDoneRed)))
+        }
+    }
+}

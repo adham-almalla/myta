@@ -1,0 +1,7 @@
+upstream/
+desktop/build/
+desktop/.gradle/
+desktop/.kotlin/
+bridge/visor-bridge
+mac-app/build/
+develop/visor-develop

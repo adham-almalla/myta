@@ -1,1 +1,1 @@
-{ "version": 0, "case-sensitive": "false", "roots": [ { "type": "file", "name": "/Library/Developer/CommandLineTools/usr/include/swift/module.modulemap", "external-contents": "~/visor-mac/bridge/empty.modulemap" } ] }
+{ "version": 0, "case-sensitive": "false", "roots": [ { "type": "file", "name": "/Library/Developer/CommandLineTools/usr/include/swift/module.modulemap", "external-contents": "~/custom scripts/visor-mac/bridge/empty.modulemap" } ] }

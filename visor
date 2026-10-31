@@ -7,6 +7,8 @@ DATA="$HOME/Library/Application Support/VisorMac"
 PORT="${VISOR_PORT:-47720}"
 BRIDGE="$DIR/bridge/visor-bridge"
 JVM="$DIR/desktop/build/install/visor-jvm/bin/visor-jvm"
+# The capture finisher next to this script, wherever this folder lives.
+export VISOR_DEVELOP="${VISOR_DEVELOP:-$DIR/develop/visor-develop}"
 export JAVA_HOME="${JAVA_HOME:-/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home}"
 mkdir -p "$DATA"
 

@@ -5,7 +5,7 @@ import QuickLookThumbnailing
 import SwiftUI
 
 let home = FileManager.default.homeDirectoryForCurrentUser
-let visorCommand = home.appendingPathComponent("custom scripts/visor-mac/visor")
+let visorCommand = home.appendingPathComponent("custom scripts/projects/Myta/visor")
 let destination = home.appendingPathComponent("Pictures/Myta")
 
 // Myta blue, from the logo.

@@ -33,7 +33,7 @@ not open them in the Meta AI app.
 | Path | What |
 |---|---|
 | `~/Applications/Myta.app` | the app |
-| `~/custom scripts/visor-mac` | this folder: everything Myta runs on |
+| `~/custom scripts/projects/Myta` | this folder: everything Myta runs on |
 | `~/Library/Application Support/VisorMac` | `identities.sealed` (owner key, locked), `tokens.properties` (Meta's app tokens, for new setups), `glasses.uuid` (the glasses' Bluetooth id on this Mac), `imported.txt` (what is already imported), logs |
 | Keychain item `visor-mac` | the key that unlocks `identities.sealed` |
 | `~/Pictures/Myta` | photos and videos |

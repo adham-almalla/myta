@@ -5,3 +5,4 @@ desktop/.kotlin/
 bridge/visor-bridge
 mac-app/build/
 develop/visor-develop
+.DS_Store

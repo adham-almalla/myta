@@ -5,7 +5,11 @@ import QuickLookThumbnailing
 import SwiftUI
 
 let home = FileManager.default.homeDirectoryForCurrentUser
-let visorCommand = home.appendingPathComponent("custom scripts/projects/Myta/visor")
+/// The engine packed inside Myta.app (Contents/Resources/engine/visor); the project folder's copy while developing.
+let visorCommand: URL = {
+    if let packed = Bundle.main.url(forResource: "visor", withExtension: nil, subdirectory: "engine") { return packed }
+    return home.appendingPathComponent("custom scripts/Myta/visor")
+}()
 let destination = home.appendingPathComponent("Pictures/Myta")
 
 // Myta blue, from the logo.
@@ -158,7 +162,7 @@ final class Model: ObservableObject {
             detail = deleted > 0 ? "Cleared \(deleted) from the glasses" : ""
         } else {
             phase = .failed
-            message = "Did not finish"
+            message = job == "check" ? "Not connected" : "Didn't finish"
             detail = lastError ?? "Take the glasses out of the case, keep them near the Mac and try again."
         }
     }
@@ -251,7 +255,17 @@ final class Model: ObservableObject {
 
     /// The command's errors name commands; the window has buttons instead.
     private func plain(_ text: String) -> String {
-        text.components(separatedBy: ". See bridge.log").first ?? text
+        if text.hasPrefix("the glasses did not connect") {
+            return "Couldn't reach your glasses. Take them out of the case, unfold them, keep them near the Mac and try again."
+        }
+        if text.contains("could not join") || text.contains("did not start their network") || text.contains("did not answer the Wi-Fi") {
+            return "The glasses' Wi-Fi didn't connect. Try again; keep the glasses near the Mac."
+        }
+        if text.hasPrefix("this Mac does not own any glasses") || text.hasPrefix("no glasses set up") {
+            return "This Mac doesn't own your glasses yet. Use the key button to set up or restore."
+        }
+        let short = text.components(separatedBy: ". See bridge.log").first ?? text
+        return short.prefix(1).uppercased() + short.dropFirst()
     }
 }
 
@@ -294,65 +308,135 @@ struct MainView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            Spacer(minLength: 24)
+            Spacer(minLength: 16)
             bigButton
-            if model.busy {
-                Text(model.message)
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(height: 40)
-                    .padding(.top, 22)
-            } else {
-                importButton
-                .frame(height: 40)
-                .padding(.top, 22)
+            Group {
+                if model.busy {
+                    VStack(spacing: 6) {
+                        Text(model.message)
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundStyle(.white)
+                        if !model.settingsOpen {
+                            Button("Stop") { model.stop() }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.5))
+                        }
+                    }
+                } else {
+                    importButton
+                }
             }
+            .frame(height: 52)
+            .padding(.top, 18)
             // Once a run ends, how it went shows under the Import button.
             let note = model.busy || model.phase == .idle ? model.detail : [model.message, model.detail].filter { !$0.isEmpty }.joined(separator: " · ")
             Text(note.isEmpty ? " " : note)
                 .font(.system(size: 13))
                 .foregroundStyle(.white.opacity(0.55))
                 .multilineTextAlignment(.center)
-                .padding(.top, 4)
-                .padding(.horizontal, 40)
-            progressBar.padding(.top, 16)
-            controls.padding(.top, 20)
-            Spacer(minLength: 24)
+                .lineLimit(3)
+                .padding(.top, 6)
+                .padding(.horizontal, 48)
+            progressBar.padding(.top, 14)
+            Toggle("Delete from glasses after import", isOn: $model.deleteAfter)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .font(.system(size: 12))
+                .foregroundStyle(.white.opacity(0.6))
+                .disabled(model.busy)
+                .padding(.top, 18)
+            Spacer(minLength: 20)
             gallery
         }
         // Files moved or deleted in Finder drop off the strip when the window comes back.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.refreshFiles() }
-        .frame(minWidth: 560, minHeight: 680)
+        .frame(minWidth: 520, minHeight: 660)
         .sheet(isPresented: $showSettings) { SettingsSheet(busy: $model.settingsOpen) }
         .background(Color.black)
         .preferredColorScheme(.dark)
     }
 
+    /// The logo, then the glasses' battery (press to check), settings and ownership as small round buttons.
     private var header: some View {
-        HStack(spacing: 10) {
-            MytaLogo().frame(height: 46)
+        HStack(spacing: 8) {
+            MytaLogo().frame(height: 40)
             Spacer()
-            if let battery = model.battery {
-                Label(battery, systemImage: "battery.75percent")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.white.opacity(0.7))
+            Button { model.checkBattery() } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: batterySymbol)
+                    if let battery = model.battery { Text(battery).monospacedDigit() }
+                }
+                .font(.system(size: 13, weight: .medium))
+                .padding(.horizontal, 11)
+                .frame(height: 30)
+                .background(.white.opacity(0.08), in: Capsule())
+                .contentShape(Capsule())
             }
+            .buttonStyle(.plain)
+            .foregroundStyle(.white.opacity(0.8))
+            .disabled(model.busy)
+            .help(model.battery == nil ? "Check the glasses' battery" : "Check again")
+            .accessibilityLabel("Check glasses")
+            Button { showSettings = true } label: { roundIcon("gearshape") }
+                .buttonStyle(.plain)
+                .disabled(model.busy)
+                .help("Glasses settings")
+                .accessibilityLabel("Settings")
+            Menu {
+                Button("Back up ownership…") { backUp() }
+                Button("Restore ownership…") { restore() }
+                Divider()
+                Button("Set up glasses again…") { model.showSetup = true }
+            } label: {
+                roundIcon("key.fill")
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .disabled(model.busy)
+            .help("Ownership")
+            .accessibilityLabel("Ownership")
         }
-        .padding(.horizontal, 24)
-        .padding(.top, 18)
+        .padding(.leading, 24)
+        .padding(.trailing, 18)
+        // Under the window's own close buttons (the title bar is hidden).
+        .padding(.top, 34)
     }
 
-    /// Apple's Liquid Glass button, tinted red or green with the glow.
+    private var batterySymbol: String {
+        guard let level = model.battery.flatMap({ Int($0.filter(\.isNumber)) }) else { return "battery.75percent" }
+        switch level {
+        case ..<13: return "battery.0percent"
+        case ..<38: return "battery.25percent"
+        case ..<63: return "battery.50percent"
+        case ..<88: return "battery.75percent"
+        default: return "battery.100percent"
+        }
+    }
+
+    private func roundIcon(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(.white.opacity(0.8))
+            .frame(width: 30, height: 30)
+            .background(.white.opacity(0.08), in: Circle())
+            .contentShape(Circle())
+    }
+
+    /// Apple's Liquid Glass button, tinted red or green like the glow.
     @ViewBuilder private var importButton: some View {
         let button = Button { model.importAll() } label: {
             Text("Import")
                 .font(.system(size: 17, weight: .semibold))
-                .frame(width: 140)
+                .frame(width: 150)
         }
         .buttonBorderShape(.capsule)
         .controlSize(.extraLarge)
-        .tint(model.light.opacity(0.75))
+        .tint(model.light)
         .keyboardShortcut(.defaultAction)
+        .help("Bring everything new from your glasses (Return)")
         if #available(macOS 26, *) {
             button.buttonStyle(.glassProminent)
         } else {
@@ -367,7 +451,7 @@ struct MainView: View {
             ZStack {
                 // The glasses photo alone: its glow (brand/glasses-halo.png) in red or green under the frames (brand/glasses.png).
                 if let glasses = NSImage(named: "glasses"), let halo = NSImage(named: "glasses-halo") {
-                    let width: CGFloat = 250
+                    let width: CGFloat = 260
                     Image(nsImage: halo)
                         .resizable()
                         .renderingMode(.template)
@@ -388,11 +472,11 @@ struct MainView: View {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 30, weight: .semibold))
                         .foregroundStyle(.white, doneGreen)
-                        .offset(y: 78)
+                        .offset(y: 80)
                         .transition(.scale.combined(with: .opacity))
                 }
             }
-            .frame(height: 190)
+            .frame(height: 200)
             .contentShape(Rectangle())
             .animation(.easeInOut(duration: 0.35), value: model.phase)
         }
@@ -407,51 +491,12 @@ struct MainView: View {
     @ViewBuilder private var progressBar: some View {
         if let progress = model.progress {
             ProgressView(value: progress)
-                .tint(accent)
+                .tint(model.light)
                 .frame(width: 280)
         } else if model.busy {
             ProgressView().controlSize(.small)
         } else {
             Color.clear.frame(height: 6)
-        }
-    }
-
-    private var controls: some View {
-        VStack(spacing: 16) {
-            Toggle("Delete from glasses after import", isOn: $model.deleteAfter)
-                .toggleStyle(.switch)
-                .foregroundStyle(.white.opacity(0.85))
-                .disabled(model.busy)
-            HStack(spacing: 12) {
-                Button { model.openFolder() } label: {
-                    Label("Open folder", systemImage: "folder")
-                }
-                Button { model.checkBattery() } label: {
-                    Label("Check glasses", systemImage: "battery.75percent")
-                }
-                .disabled(model.busy)
-                Button { showSettings = true } label: {
-                    Label("Settings", systemImage: "gearshape")
-                }
-                .disabled(model.busy)
-                Menu {
-                    Button("Back up ownership…") { backUp() }
-                    Button("Restore ownership…") { restore() }
-                    Divider()
-                    Button("Set up glasses…") { model.showSetup = true }
-                } label: {
-                    Label("Ownership", systemImage: "key")
-                }
-                .fixedSize()
-                .disabled(model.busy)
-                if model.busy {
-                    Button(role: .cancel) { model.stop() } label: {
-                        Label("Stop", systemImage: "stop.fill")
-                    }
-                }
-            }
-            .controlSize(.large)
-            .tint(accent)
         }
     }
 
@@ -477,13 +522,24 @@ struct MainView: View {
 
     private var gallery: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Imported").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white.opacity(0.6))
+            HStack(alignment: .firstTextBaseline) {
+                Text("Imported").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white.opacity(0.7))
+                Text("\(model.files.count)").font(.system(size: 13)).foregroundStyle(.white.opacity(0.35)).monospacedDigit()
                 Spacer()
-                Text("\(model.files.count)").font(.system(size: 13)).foregroundStyle(.white.opacity(0.4))
+                Button { model.openFolder() } label: {
+                    Label("Show in Finder", systemImage: "folder")
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.white.opacity(0.6))
+                .help(destination.path)
             }
             if model.files.isEmpty {
-                Text("Nothing yet").font(.system(size: 13)).foregroundStyle(.white.opacity(0.35)).frame(maxWidth: .infinity, minHeight: 90)
+                VStack(spacing: 6) {
+                    Image(systemName: "photo.on.rectangle.angled").font(.system(size: 22)).foregroundStyle(.white.opacity(0.25))
+                    Text("Your photos and videos show up here").font(.system(size: 12)).foregroundStyle(.white.opacity(0.35))
+                }
+                .frame(maxWidth: .infinity, minHeight: 120)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 10) {
@@ -493,8 +549,10 @@ struct MainView: View {
                 .frame(height: 120)
             }
         }
-        .padding(18)
-        .background(Color.white.opacity(0.06))
+        .padding(.horizontal, 20)
+        .padding(.vertical, 16)
+        .background(Color.white.opacity(0.05))
+        .overlay(alignment: .top) { Color.white.opacity(0.08).frame(height: 1) }
     }
 }
 
@@ -798,6 +856,11 @@ struct RootView: View {
     }
 }
 
+/// Root content runs up under the hidden title bar; each screen leaves room for the window buttons itself.
+struct FullWindow: ViewModifier {
+    func body(content: Content) -> some View { content.ignoresSafeArea(.container, edges: .top) }
+}
+
 @main
 struct MytaApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
@@ -806,11 +869,13 @@ struct MytaApp: App {
     var body: some Scene {
         Window("Myta", id: "main") {
             RootView()
+                .modifier(FullWindow())
                 .environmentObject(model)
                 .onAppear { delegate.model = model }
         }
+        .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentMinSize)
-        .defaultSize(width: 520, height: 720)
+        .defaultSize(width: 540, height: 720)
 
         MenuBarExtra {
             MenuContent().environmentObject(model)

@@ -218,7 +218,7 @@ struct SetupView: View {
                 }
             }
             .padding(.horizontal, 24)
-            .padding(.top, 18)
+            .padding(.top, 34)
 
             Group {
                 switch setup.step {

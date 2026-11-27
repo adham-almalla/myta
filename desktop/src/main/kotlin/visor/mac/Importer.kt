@@ -320,7 +320,7 @@ class Importer(private val stack: Stack, private val args: Args) {
      * videos steadied and landscape ones cut. Where that fails the glasses' own files are kept instead.
      */
     private fun develop() {
-        val tool = System.getenv("VISOR_DEVELOP") ?: (System.getProperty("user.home") + "/custom scripts/projects/Myta/develop/visor-develop")
+        val tool = System.getenv("VISOR_DEVELOP") ?: (System.getProperty("user.home") + "/custom scripts/Myta/develop/visor-develop")
         for (c in chosen) {
             val dir = File(Paths.raw, c.handle)
             val main = dir.listFiles().orEmpty().firstOrNull { it.nameWithoutExtension == "main" } ?: continue

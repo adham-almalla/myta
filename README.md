@@ -12,7 +12,7 @@ Myta is one self-contained app: its engine, Bluetooth helper and its own Java ar
 Mac (Apple Silicon), open `mac-app/build/Myta.dmg` there and drag Myta to Applications. The first time, macOS may
 say it cannot check the app: open **System Settings → Privacy & Security** and click **Open Anyway** once.
 
-Open **Myta** from `~/Applications`.
+Open **Myta** from `/Applications`.
 
 - **First time on a Mac**, Myta offers two ways in:
   - **New setup**: log in to Meta inside Myta, put the glasses in pairing mode (open them, hold the capture
@@ -38,7 +38,7 @@ not open them in the Meta AI app.
 
 | Path | What |
 |---|---|
-| `~/Applications/Myta.app` | the app, with everything it runs on inside |
+| `/Applications/Myta.app` | the app, with everything it runs on inside |
 | `~/custom scripts/Myta` | this folder: the source and the build |
 | `~/Library/Application Support/VisorMac` | `identities.sealed` (owner key, locked), `tokens.properties` (Meta's app tokens, for new setups), `glasses.uuid` (the glasses' Bluetooth id on this Mac), `imported.txt` (what is already imported), logs |
 | Keychain item `visor-mac` | the key that unlocks `identities.sealed` |
@@ -74,7 +74,7 @@ Needs Homebrew `openjdk@21` and Xcode (for the Liquid Glass button; accept its l
     cd develop && swiftc -O -swift-version 5 main.swift -o visor-develop \
         -Xcc -ivfsoverlay -Xcc ../bridge/overlay.yaml -vfsoverlay ../bridge/overlay.yaml
     cd desktop && JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home ./gradlew installDist
-    cd mac-app && ./build.sh        # packs Myta.app, installs it in ~/Applications, makes build/Myta.dmg
+    cd mac-app && ./build.sh        # packs Myta.app, installs it in /Applications, makes build/Myta.dmg
 
 `build.sh` packs the three parts above, a trimmed Java (jlink, about 33 MB) and the window into one app, signs
 every program inside with the best certificate on this Mac (Developer ID, else Apple Development, else ad hoc;

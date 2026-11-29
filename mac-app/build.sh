@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds Myta.app as one self-contained app (its engine and its own Java inside), installs it in ~/Applications
+# Builds Myta.app as one self-contained app (its engine and its own Java inside), installs it in /Applications
 # and makes build/Myta.dmg to copy to another Mac.
 #
 # Needs, already built: ../desktop/build/install/visor-jvm (gradlew installDist), ../bridge/visor-bridge,
@@ -74,10 +74,10 @@ done
 sign "$APP"
 codesign --verify --deep --strict "$APP"
 
-mkdir -p ~/Applications
-rm -rf ~/Applications/Visor.app ~/Applications/Myta.app
-cp -R "$APP" ~/Applications/
-echo "Installed ~/Applications/Myta.app"
+
+rm -rf ~/Applications/Visor.app ~/Applications/Myta.app /Applications/Myta.app
+cp -R "$APP" /Applications/
+echo "Installed /Applications/Myta.app"
 
 # The .dmg: Myta and a shortcut to Applications to drag it onto.
 mkdir -p build/dmg

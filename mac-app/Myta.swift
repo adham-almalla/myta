@@ -752,6 +752,18 @@ struct SettingsSheet: View {
     }
 }
 
+/// A few setting notes come from the engine's source, written for developers; say them plainly.
+func plain(_ note: String?) -> String? {
+    guard var note, !note.isEmpty else { return nil }
+    note = note.replacingOccurrences(of: "Nothing on the glasses acts on this switch; it is stored and synced only.", with: "Has no effect on these glasses.")
+    note = note.replacingOccurrences(of: "Stored and synced only. Nothing on the glasses reads it.", with: "Has no effect on these glasses.")
+    note = note.replacingOccurrences(of: "Android's bold text: it adds this much to every font weight (Settings.Secure.FONT_WEIGHT_ADJUSTMENT).", with: "Makes text on the glasses bolder.")
+    note = note.components(separatedBy: ". ").filter { !$0.contains("Java") }.joined(separator: ". ")
+    note = note.trimmingCharacters(in: .whitespaces)
+    if !note.isEmpty && !note.hasSuffix(".") { note += "." }
+    return note.isEmpty ? nil : note
+}
+
 struct SettingRow: View {
     let item: SettingItem
     let send: (String) -> Void
@@ -762,7 +774,7 @@ struct SettingRow: View {
         HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.label)
-                if let note = item.note { Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+                if let note = plain(item.note) { Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
             }
             Spacer(minLength: 12)
             if item.pending { ProgressView().controlSize(.small) }

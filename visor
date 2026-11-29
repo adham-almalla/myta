@@ -68,6 +68,9 @@ for _ in $(seq 1 60); do
   sleep 0.5
 done
 grep -q "ready: psm" "$DATA/bridge.log" || echo "Not reached yet; trying anyway. Take the glasses out of the case."
+# macOS gave the glasses a new Bluetooth id: remember it for next time.
+moved="$(sed -n 's/^\[bridge\] glasses now at //p' "$DATA/bridge.log" | tail -1)"
+if [ -n "$moved" ]; then echo "$moved" > "$DATA/glasses.uuid"; fi
 
 # In the background so a stop (the Mac app's Stop button, Ctrl-C) ends the JVM and the bridge together.
 "$JVM" "$@" --port "$PORT" <&0 &

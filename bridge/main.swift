@@ -32,6 +32,19 @@ func advert(_ d: [UInt8]) -> (product: Int, pairing: Bool)? {
     return (Int(d[0]) | Int(d[1]) << 8, d[2] & 1 != 0)
 }
 
+/// Meta glasses (not a Neural Band) going by their advert, with the advert's pairing flag.
+func metaGlasses(_ ad: [String: Any]) -> (pairing: Bool, isGlasses: Bool) {
+    let services = ad[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? []
+    var info: (product: Int, pairing: Bool)? = nil
+    if let m = ad[CBAdvertisementDataManufacturerDataKey] as? Data, m.count >= 2 {
+        let b = [UInt8](m)
+        if UInt16(b[0]) | UInt16(b[1]) << 8 == metaCompany { info = advert(Array(b.dropFirst(2))) }
+    }
+    guard info != nil || services.contains(metaService) else { return (false, false) }
+    if info?.product == 1537 { return (false, false) } // Meta Neural Band
+    return (info?.pairing == true, true)
+}
+
 final class Scanner: NSObject, CBCentralManagerDelegate {
     private var central: CBCentralManager!
     private var seen = Set<UUID>()
@@ -67,17 +80,10 @@ final class Scanner: NSObject, CBCentralManagerDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didDiscover p: CBPeripheral, advertisementData ad: [String: Any], rssi: NSNumber) {
-        let services = ad[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? []
-        var info: (product: Int, pairing: Bool)? = nil
-        if let m = ad[CBAdvertisementDataManufacturerDataKey] as? Data, m.count >= 2 {
-            let b = [UInt8](m)
-            if UInt16(b[0]) | UInt16(b[1]) << 8 == metaCompany { info = advert(Array(b.dropFirst(2))) }
-        }
-        guard info != nil || services.contains(metaService) else { return }
-        if info?.product == 1537 { return } // Meta Neural Band
-        guard seen.insert(p.identifier).inserted else { return }
+        let meta = metaGlasses(ad)
+        guard meta.isGlasses, seen.insert(p.identifier).inserted else { return }
         let name = ad[CBAdvertisementDataLocalNameKey] as? String ?? p.name ?? "Meta glasses"
-        print("\(p.identifier)  \(name)  rssi \(rssi)  pairing=\(info?.pairing == true ? "yes" : "no")")
+        print("\(p.identifier)  \(name)  rssi \(rssi)  pairing=\(meta.pairing ? "yes" : "no")")
     }
 }
 
@@ -178,6 +184,9 @@ final class Server: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         self.port = port
         super.init()
         central = CBCentralManager(delegate: self, queue: nil)
+        // Go away with the visor script that started us, even if it was killed before it could stop us.
+        let parent = getppid()
+        Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in if getppid() != parent { exit(0) } }
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
@@ -196,8 +205,11 @@ final class Server: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         }
     }
 
+    /// macOS sometimes forgets the glasses and gives them a new id; then take the first Meta glasses that show up.
+    /// The visor script saves the new id, and the glasses' own owner check still guards the session.
     func centralManager(_ central: CBCentralManager, didDiscover p: CBPeripheral, advertisementData: [String: Any], rssi: NSNumber) {
-        guard p.identifier == target else { return }
+        guard p.identifier == target || metaGlasses(advertisementData).isGlasses else { return }
+        if p.identifier != target { log("glasses now at \(p.identifier)") }
         central.stopScan()
         hold(p)
     }

@@ -7,3 +7,7 @@ mac-app/build/
 develop/visor-develop
 .DS_Store
 iphone-port-kit.zip
+MytaPhone/build/
+MytaPhone/.build/
+MytaPhone/MytaPhone.xcodeproj/
+MytaPhone/Info.plist

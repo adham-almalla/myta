@@ -1,0 +1,303 @@
+import Engine
+import SwiftUI
+
+struct SettingOptionItem: Hashable {
+    let value: String
+    let label: String
+}
+
+struct SettingRowItem: Identifiable {
+    let key: String
+    let label: String
+    let note: String?
+    let group: String
+    let pending: Bool
+    let kept: Bool
+    let type: String
+    let on: Bool?
+    let textValue: String?
+    let numberValue: Double?
+    let options: [SettingOptionItem]
+    let min: Double
+    let max: Double
+    let step: Double
+    let unit: String
+    var id: String { key }
+}
+
+@MainActor
+final class GlassesSettingsModel: ObservableObject {
+    @Published var items: [SettingRowItem] = []
+    @Published var status = "Connecting to your glasses\u{2026}"
+    @Published var loaded = false
+    @Published var failed = false
+
+    private let store: IdentityStore
+    private var connection: GlassesConnection?
+    private var settings: GlassesSettings?
+    private var watchTask: Task<Void, Never>?
+
+    init(store: IdentityStore) {
+        self.store = store
+    }
+
+    func start() {
+        guard connection == nil else { return }
+        let receiver = AirshipReceiver(spool: FileManager.default.temporaryDirectory.appendingPathComponent("myta-spool"))
+        let drive = RlDriveResponder()
+        let hosts = RealSessionHostFactory(
+            transports: IOSTransportFactory(store: store),
+            responders: [SVC_AIRSHIP: receiver, SVC_RLDRIVE: drive]
+        )
+        let conn = GlassesConnection(store: store, hosts: hosts)
+        let gs = GlassesSettings(connection: conn, drive: drive)
+        self.connection = conn
+        self.settings = gs
+
+        watchTask = Task { [weak self] in
+            guard let self else { return }
+            let stream = gs.stateStream()
+            for await st in stream {
+                if Task.isCancelled { break }
+                if st.readAt != nil {
+                    self.items = Self.describe(settings: gs, state: st)
+                    self.loaded = true
+                    self.status = st.problem
+                } else if st.reading {
+                    self.status = "Reading settings\u{2026}"
+                }
+            }
+        }
+        conn.start()
+    }
+
+    func stop() {
+        watchTask?.cancel()
+        watchTask = nil
+        let conn = connection
+        connection = nil
+        settings = nil
+        Task { await conn?.stop() }
+    }
+
+    func toggle(_ key: String, on: Bool) {
+        guard let settings else { return }
+        let spec = settings.specs[key]
+        let info = settings.catalogue[key]
+        let bit = on != (spec?.invert == true)
+        settings.write(key, info?.kind == .int ? (bit ? "1" : "0") : (bit ? "true" : "false"))
+    }
+
+    func set(_ key: String, value: String) {
+        settings?.write(key, value)
+    }
+
+    private static func describe(settings: GlassesSettings, state: SettingsState) -> [SettingRowItem] {
+        let product = state.product
+        let shown = settings.specs.values
+            .filter { $0.userFacing && $0.offeredOn(product) && settings.catalogue[itKey($0)]?.writable == true }
+            .sorted {
+                let g0 = GROUPS.firstIndex(of: $0.group) ?? GROUPS.count
+                let g1 = GROUPS.firstIndex(of: $1.group) ?? GROUPS.count
+                if g0 != g1 { return g0 < g1 }
+                return $0.label < $1.label
+            }
+
+        var result: [SettingRowItem] = []
+        for spec in shown {
+            let info = settings.catalogue[spec.key]
+            guard let value = state.pending[spec.key] ?? state.stored[spec.key] ?? info?.default else { continue }
+            let pending = state.pending[spec.key] != nil
+            let kept = state.kept.contains(spec.key)
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            switch spec.control {
+            case .toggle:
+                result.append(SettingRowItem(
+                    key: spec.key, label: spec.label, note: spec.note, group: spec.group,
+                    pending: pending, kept: kept, type: "toggle",
+                    on: asBool(value) != spec.invert, textValue: nil, numberValue: nil,
+                    options: [], min: 0, max: 1, step: 1, unit: ""
+                ))
+            case .choice(let opts):
+                let visible = opts
+                    .filter { !$0.hidden && ($0.offeredOn(product) || $0.value == trimmed) }
+                    .map { o in
+                        let title = [o.label, o.detail].compactMap { $0 }.joined(separator: " \u{00B7} ")
+                        return SettingOptionItem(value: o.value, label: title)
+                    }
+                result.append(SettingRowItem(
+                    key: spec.key, label: spec.label, note: spec.note, group: spec.group,
+                    pending: pending, kept: kept, type: "choice",
+                    on: nil, textValue: trimmed, numberValue: nil,
+                    options: visible, min: 0, max: 1, step: 1, unit: ""
+                ))
+            case .range(let min, let max, let step, let unit):
+                result.append(SettingRowItem(
+                    key: spec.key, label: spec.label, note: spec.note, group: spec.group,
+                    pending: pending, kept: kept, type: "range",
+                    on: nil, textValue: nil, numberValue: Double(trimmed) ?? min,
+                    options: [], min: min, max: max, step: step, unit: unit
+                ))
+            case .duration(let unit, let opts, _, _) where !opts.isEmpty:
+                var seen = Set<String>()
+                let list = (opts.map(String.init) + [trimmed]).filter { seen.insert($0).inserted }
+                result.append(SettingRowItem(
+                    key: spec.key, label: spec.label, note: spec.note, group: spec.group,
+                    pending: pending, kept: kept, type: "choice",
+                    on: nil, textValue: trimmed, numberValue: nil,
+                    options: list.map { SettingOptionItem(value: $0, label: "\($0) \(unit)") },
+                    min: 0, max: 1, step: 1, unit: unit
+                ))
+            default:
+                continue
+            }
+        }
+        return result
+    }
+
+    private static func itKey(_ spec: SettingSpec) -> String { spec.key }
+}
+
+struct SettingsSheet: View {
+    let store: IdentityStore
+    @Binding var busy: Bool
+    @StateObject private var model: GlassesSettingsModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
+
+    init(store: IdentityStore, busy: Binding<Bool>) {
+        self.store = store
+        self._busy = busy
+        self._model = StateObject(wrappedValue: GlassesSettingsModel(store: store))
+    }
+
+    private var groups: [(String, [SettingRowItem])] {
+        let shown = search.isEmpty
+            ? model.items
+            : model.items.filter {
+                $0.label.localizedCaseInsensitiveContains(search) ||
+                $0.group.localizedCaseInsensitiveContains(search)
+            }
+        var order: [String] = []
+        var byGroup: [String: [SettingRowItem]] = [:]
+        for item in shown {
+            if byGroup[item.group] == nil { order.append(item.group) }
+            byGroup[item.group, default: []].append(item)
+        }
+        return order.map { ($0, byGroup[$0]!) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if !model.loaded {
+                    VStack(spacing: 14) {
+                        if !model.failed { ProgressView() }
+                        Text(model.status)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(30)
+                } else {
+                    Form {
+                        ForEach(groups, id: \.0) { group, items in
+                            Section(group) {
+                                ForEach(items) { item in
+                                    SettingRow(item: item, model: model)
+                                }
+                            }
+                        }
+                    }
+                    .searchable(text: $search, prompt: "Search")
+                }
+            }
+            .navigationTitle("Glasses settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .onAppear { busy = true; model.start() }
+        .onDisappear { model.stop(); busy = false }
+    }
+}
+
+func plainSettingNote(_ note: String?) -> String? {
+    guard var note, !note.isEmpty else { return nil }
+    note = note.replacingOccurrences(of: "Nothing on the glasses acts on this switch; it is stored and synced only.", with: "Has no effect on these glasses.")
+    note = note.replacingOccurrences(of: "Stored and synced only. Nothing on the glasses reads it.", with: "Has no effect on these glasses.")
+    note = note.replacingOccurrences(of: "Android's bold text: it adds this much to every font weight (Settings.Secure.FONT_WEIGHT_ADJUSTMENT).", with: "Makes text on the glasses bolder.")
+    note = note.components(separatedBy: ". ").filter { !$0.contains("Java") }.joined(separator: ". ")
+    note = note.trimmingCharacters(in: .whitespaces)
+    if !note.isEmpty && !note.hasSuffix(".") { note += "." }
+    return note.isEmpty ? nil : note
+}
+
+struct SettingRow: View {
+    let item: SettingRowItem
+    let model: GlassesSettingsModel
+    @State private var slider: Double = 0
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.label)
+                if let note = plainSettingNote(item.note) {
+                    Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
+            }
+            Spacer(minLength: 8)
+            if item.pending { ProgressView().controlSize(.small) }
+            if item.kept { Image(systemName: "exclamationmark.triangle").foregroundStyle(.yellow) }
+            control
+        }
+    }
+
+    @ViewBuilder private var control: some View {
+        switch item.type {
+        case "toggle":
+            Toggle("", isOn: Binding(
+                get: { item.on ?? false },
+                set: { model.toggle(item.key, on: $0) }
+            ))
+            .labelsHidden()
+        case "choice":
+            let current = item.textValue ?? ""
+            Picker("", selection: Binding(
+                get: { current },
+                set: { model.set(item.key, value: $0) }
+            )) {
+                if !item.options.contains(where: { $0.value == current }) {
+                    Text("Default").tag(current)
+                }
+                ForEach(item.options, id: \.value) { opt in
+                    Text(opt.label).tag(opt.value)
+                }
+            }
+            .labelsHidden()
+        case "range":
+            HStack {
+                Slider(value: $slider, in: item.min...item.max, step: item.step) { editing in
+                    if !editing { model.set(item.key, value: clean(slider)) }
+                }
+                .frame(width: 120)
+                Text(clean(slider) + (item.unit.isEmpty ? "" : " \(item.unit)"))
+                    .monospacedDigit()
+                    .font(.caption)
+            }
+            .onAppear { slider = item.numberValue ?? item.min }
+            .onChange(of: item.numberValue) { _, v in slider = v ?? slider }
+        default:
+            EmptyView()
+        }
+    }
+
+    private func clean(_ v: Double) -> String {
+        v == v.rounded() ? String(Int(v)) : String(format: "%.1f", v)
+    }
+}

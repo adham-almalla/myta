@@ -4,7 +4,13 @@ Paste everything below the line into Gemini, together with this whole folder (`i
 
 ---
 
-You are porting a working Mac app to iPhone. Read every file in this folder before writing code.
+You are porting a working Mac app to iPhone.
+
+**First, get the files.** They come in a zip called `iphone-port-kit.zip`, most likely in `~/Downloads`. If you
+don't have an `iphone-port-kit` folder open, find the zip yourself (look in `~/Downloads`, then search the home
+folder), unzip it next to where it is, and work inside the unzipped `iphone-port-kit` folder. Write your output,
+the `MytaPhone/` folder, inside it as well. Don't ask me where the files are: find them. Read every file in that
+folder before writing code.
 
 ## What Myta is
 

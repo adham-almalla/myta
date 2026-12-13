@@ -78,7 +78,8 @@ struct WelcomeView: View {
         }
         .background(Color.black.ignoresSafeArea())
         .preferredColorScheme(.dark)
-        .sheet(isPresented: Binding(get: { model.loginURL != nil }, set: { if !$0 { model.cancelLogin() } })) {
+        // Full screen, not a sheet: a sheet's swipe-to-close fights the page's own scrolling.
+        .fullScreenCover(isPresented: Binding(get: { model.loginURL != nil }, set: { if !$0 { model.cancelLogin() } })) {
             if let url = model.loginURL { LoginSheet(url: url).environmentObject(model) }
         }
         .fileImporter(

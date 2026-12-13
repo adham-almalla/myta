@@ -140,6 +140,7 @@ final class MytaModel: ObservableObject {
     func cancelLogin() {
         loginURL = nil
         loginRequest = nil
+        Task { await eraseLoginData() }
     }
 
     // Step 2: the login page reached Meta's redirect. Exchange its code, then set up the glasses.
@@ -147,6 +148,7 @@ final class MytaModel: ObservableObject {
         guard let request = loginRequest, activeTask == nil else { return }
         loginURL = nil
         loginRequest = nil
+        Task { await eraseLoginData() }
         phase = .working
         message = "Checking the login"
         detail = ""

@@ -17,6 +17,8 @@ struct LoginSheet: View {
                     .padding(.horizontal)
                     .padding(.bottom, 8)
                 MetaLoginView(url: url) { model.finishLogin($0) }
+                    // The web page moves itself above the keyboard; SwiftUI doing it too makes scrolling jump.
+                    .ignoresSafeArea(.keyboard)
             }
             .navigationTitle("Log in to Meta")
             .navigationBarTitleDisplayMode(.inline)
@@ -37,8 +39,11 @@ struct MetaLoginView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
+        // The normal store, so iOS offers saved passwords; Myta erases what Meta stored once the login ends.
+        config.websiteDataStore = .default()
         let view = WKWebView(frame: .zero, configuration: config)
+        view.scrollView.keyboardDismissMode = .interactive
+        view.scrollView.contentInsetAdjustmentBehavior = .automatic
         // Meta's page treats unknown embedded browsers differently; look like Safari.
         view.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
         view.navigationDelegate = context.coordinator
@@ -88,4 +93,11 @@ struct MetaLoginView: UIViewRepresentable {
             return nil
         }
     }
+}
+
+/// Forget everything Meta's login page stored: cookies, storage, cache.
+@MainActor
+func eraseLoginData() async {
+    let store = WKWebsiteDataStore.default()
+    await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
 }

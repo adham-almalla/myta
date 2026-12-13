@@ -176,9 +176,8 @@ struct MainView: View {
                         .fill(model.light.opacity(model.phase == .working && pulse ? 0.18 : 0.35))
                         .frame(width: 170, height: 170)
                         .blur(radius: 26)
-                    Image(systemName: "eyeglasses")
-                        .font(.system(size: 76, weight: .medium))
-                        .foregroundStyle(.white)
+                    GlassesMark()
+                        .frame(width: 190)
                 }
                 if model.phase == .done {
                     Image(systemName: "checkmark.circle.fill")

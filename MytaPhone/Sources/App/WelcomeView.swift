@@ -20,21 +20,12 @@ struct WelcomeView: View {
 
             Spacer()
 
-            Image(systemName: "eyeglasses")
-                .font(.system(size: 72, weight: .medium))
-                .foregroundStyle(.white)
-                .shadow(color: Color.notDoneRed.opacity(0.6), radius: 24)
+            GlassesMark()
+                .frame(width: 200)
 
-            VStack(spacing: 10) {
-                Text("Welcome to Myta")
-                    .font(.system(size: 26, weight: .bold))
-                    .foregroundStyle(.white)
-                Text("Make this iPhone the owner of your glasses.")
-                    .font(.system(size: 14))
-                    .foregroundStyle(.white.opacity(0.65))
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 32)
-            }
+            Text("Welcome to Myta")
+                .font(.system(size: 26, weight: .bold))
+                .foregroundStyle(.white)
 
             if model.phase == .working {
                 VStack(spacing: 10) {
@@ -52,16 +43,8 @@ struct WelcomeView: View {
                 }
             } else {
                 VStack(spacing: 12) {
-                    choice(
-                        title: "New setup",
-                        detail: "First time, or after a reset. Log in to Meta once; Myta forgets the login afterwards.",
-                        icon: "sparkles"
-                    ) { model.startNewSetup() }
-                    choice(
-                        title: "I have an ownership backup",
-                        detail: "Already set up on a Mac. Pick your .mytakey file. No Meta login.",
-                        icon: "key"
-                    ) { showPicker = true }
+                    choice(title: "New setup", icon: "sparkles") { model.startNewSetup() }
+                    choice(title: "Restore from backup", icon: "key") { showPicker = true }
                 }
                 .padding(.horizontal, 20)
             }
@@ -93,25 +76,19 @@ struct WelcomeView: View {
         }
     }
 
-    private func choice(title: String, detail: String, icon: String, action: @escaping () -> Void) -> some View {
+    private func choice(title: String, icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 16) {
+            HStack(spacing: 14) {
                 Image(systemName: icon)
-                    .font(.system(size: 22))
-                    .frame(width: 36)
-                    .foregroundStyle(Color.mytaAccent)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(title).font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
-                    Text(detail)
-                        .font(.system(size: 13))
-                        .foregroundStyle(.white.opacity(0.6))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                    .font(.system(size: 20))
+                    .frame(width: 30)
+                    .foregroundStyle(.white)
+                Text(title).font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
                 Spacer()
                 Image(systemName: "chevron.right").foregroundStyle(.white.opacity(0.4))
             }
-            .padding(18)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 18)
+            .frame(height: 60)
             .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
             .contentShape(RoundedRectangle(cornerRadius: 16))
         }

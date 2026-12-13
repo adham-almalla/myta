@@ -176,7 +176,7 @@ final class MytaModel: ObservableObject {
     // Step 3: make this iPhone the glasses' owner, then forget the Meta login.
     private func setUpGlasses() async throws {
         message = "Looking for your glasses"
-        detail = "Put them in pairing mode: case open, hold the case button until the light flashes blue."
+        detail = "Put them in pairing mode"
         let found = UUIDBox()
         let transport = BluetoothL2capTransport(targetUUID: nil) { found.set($0) }
         // Reuse a key this phone already has, so a Mac sharing it keeps working.
@@ -204,7 +204,7 @@ final class MytaModel: ObservableObject {
         switch step {
         case .token: message = "Checking the login"
         case .connect: message = "Connecting to your glasses"
-        case .secureLink: message = "Securing the connection"; detail = "Keep the glasses close to your iPhone."
+        case .secureLink: message = "Securing the connection"; detail = ""
         case .identity, .skipChallenge: message = "Reading the glasses"
         case .pairRequest, .pair: message = "Registering with Meta"
         case .startChangeOwner, .finishChangeOwner: message = "Making this iPhone the owner"

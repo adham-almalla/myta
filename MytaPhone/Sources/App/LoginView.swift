@@ -6,16 +6,11 @@ import WebKit
 struct LoginSheet: View {
     @EnvironmentObject var model: MytaModel
     let url: URL
+    @State private var showInfo = false
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                Text("Use a password or an email code; passkeys don't work. Myta forgets the login once setup ends.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal)
-                    .padding(.bottom, 8)
                 MetaLoginView(url: url) { model.finishLogin($0) }
                     // The web page moves itself above the keyboard; SwiftUI doing it too makes scrolling jump.
                     .ignoresSafeArea(.keyboard)
@@ -25,6 +20,15 @@ struct LoginSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { model.cancelLogin() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button { showInfo = true } label: { Image(systemName: "info.circle") }
+                        .popover(isPresented: $showInfo) {
+                            Text("Passkeys don't work here. Use a password or an email code.")
+                                .font(.footnote)
+                                .padding()
+                                .presentationCompactAdaptation(.popover)
+                        }
                 }
             }
         }

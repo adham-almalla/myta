@@ -159,7 +159,7 @@ final class MytaModel: ObservableObject {
         detail = ""
         progress = nil
         activeTask = Task {
-            await endQuietCheck()
+            await releaseGlasses()
             defer { activeTask = nil }
             do {
                 try await webLogin.finish(redirect: redirect, request: request)
@@ -233,7 +233,7 @@ final class MytaModel: ObservableObject {
         progress = nil
 
         activeTask = Task {
-            await endQuietCheck()
+            await releaseGlasses()
             defer { activeTask = nil }
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -284,134 +284,89 @@ final class MytaModel: ObservableObject {
         }
     }
 
-    /// On open and on coming back to the app: connect quietly and show battery and firmware, without blocking Import.
+    /// The one connection to the glasses while the app is on screen; the check, the battery chip and Import share it.
+    private struct Live {
+        let conn: GlassesConnection
+        let receiver: AirshipReceiver
+        let hosts: RealSessionHostFactory
+    }
+    private var live: Live?
+
+    private func liveConnection() -> Live {
+        if let live { return live }
+        let receiver = AirshipReceiver(spool: spoolDir)
+        let hosts = RealSessionHostFactory(
+            transports: IOSTransportFactory(store: store),
+            responders: [SVC_AIRSHIP: receiver, SVC_RLDRIVE: RlDriveResponder()]
+        )
+        let made = Live(conn: GlassesConnection(store: store, hosts: hosts), receiver: receiver, hosts: hosts)
+        live = made
+        return made
+    }
+
+    /// On open, on coming back, or on a tap of the battery chip: connect (or reuse the connection) and read the battery.
     func quietCheck() {
         guard activeTask == nil, quietTask == nil, !showWelcome, !settingsOpen, ownsGlasses else { return }
-        glassesStatus = "Checking\u{2026}"
+        let l = liveConnection()
+        if l.conn.state.link != .ready { glassesStatus = "Checking\u{2026}" }
         quietTask = Task {
-            defer { quietTask = nil; quietConn = nil }
-            let receiver = AirshipReceiver(spool: spoolDir)
-            let drive = RlDriveResponder()
-            let hosts = RealSessionHostFactory(
-                transports: IOSTransportFactory(store: store),
-                responders: [SVC_AIRSHIP: receiver, SVC_RLDRIVE: drive]
-            )
-            let conn = GlassesConnection(store: store, hosts: hosts)
-            quietConn = conn
-            conn.start()
-            let stream = conn.stateStream()
-            let connected = await withTaskGroup(of: Bool.self) { group in
-                group.addTask {
-                    for await st in stream where st.link == .ready { return true }
-                    return false
+            defer { quietTask = nil }
+            if l.conn.state.link != .ready {
+                let stream = l.conn.stateStream()
+                if !l.conn.running { l.conn.start() }
+                let connected = await withTaskGroup(of: Bool.self) { group in
+                    group.addTask {
+                        for await st in stream where st.link == .ready { return true }
+                        return false
+                    }
+                    group.addTask {
+                        try? await Task.sleep(nanoseconds: 20_000_000_000)
+                        return false
+                    }
+                    let ok = await group.next() ?? false
+                    group.cancelAll()
+                    return ok
                 }
-                group.addTask {
-                    try? await Task.sleep(nanoseconds: 20_000_000_000)
-                    return false
+                if Task.isCancelled { return }
+                guard connected else {
+                    glassesStatus = "Not nearby"
+                    return
                 }
-                let ok = await group.next() ?? false
-                group.cancelAll()
-                return ok
             }
-            if Task.isCancelled { await conn.stop(); return }
-            guard connected else {
-                await conn.stop()
-                glassesStatus = "Not nearby"
-                return
-            }
-            conn.refreshDeviceState()
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
-            let st = conn.state
-            await conn.stop()
+            l.conn.refreshDeviceState()
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
             if Task.isCancelled { return }
             glassesStatus = nil
-            if let b = st.device?.battery {
+            if let b = l.conn.state.device?.battery {
                 battery = "\(b.percent)%"
-                if phase == .idle {
-                    message = "Glasses connected"
-                    detail = "Battery \(b.percent)%" + (b.charging ? " (charging)" : "") + (st.info.map { " \u{00B7} Firmware \($0.build)" } ?? "")
-                }
-            } else if phase == .idle {
-                message = "Glasses connected"
-                detail = st.info.map { "Firmware \($0.build)" } ?? ""
             }
+            if phase == .idle { message = ""; detail = "" }
         }
     }
 
-    /// Stop the quiet check so something else can use the glasses.
+    /// Stop the check but keep the connection, for Import to use.
     func endQuietCheck() async {
-        guard let task = quietTask else { return }
-        task.cancel()
-        if let conn = quietConn { await conn.stop() }
-        _ = await task.value
-        glassesStatus = nil
+        if let task = quietTask {
+            task.cancel()
+            _ = await task.value
+        }
+        if glassesStatus == "Checking\u{2026}" { glassesStatus = nil }
+    }
+
+    /// Let go of the glasses entirely, for setup, restore, settings or going to the background.
+    func releaseGlasses() async {
+        await endQuietCheck()
+        if let l = live {
+            live = nil
+            await l.conn.stop()
+        }
     }
 
     func cancelQuietCheck() {
-        Task { await endQuietCheck() }
+        Task { await releaseGlasses() }
     }
 
-    func checkBattery() {
-        guard activeTask == nil else { return }
-        phase = .working
-        message = "Checking your glasses"
-        detail = ""
-        progress = nil
-
-        activeTask = Task {
-            await endQuietCheck()
-            defer { activeTask = nil }
-            let receiver = AirshipReceiver(spool: spoolDir)
-            let drive = RlDriveResponder()
-            let hosts = RealSessionHostFactory(
-                transports: IOSTransportFactory(store: store),
-                responders: [SVC_AIRSHIP: receiver, SVC_RLDRIVE: drive]
-            )
-            let conn = GlassesConnection(store: store, hosts: hosts)
-            conn.start()
-
-            let stream = conn.stateStream()
-            let connected = await withTaskGroup(of: Bool.self) { group in
-                group.addTask {
-                    for await st in stream {
-                        if st.link == .ready { return true }
-                    }
-                    return false
-                }
-                group.addTask {
-                    try? await Task.sleep(nanoseconds: 25_000_000_000)
-                    return false
-                }
-                let ok = await group.next() ?? false
-                group.cancelAll()
-                return ok
-            }
-
-            if !connected {
-                await conn.stop()
-                phase = .failed
-                message = "Not connected"
-                detail = "Couldn't reach your glasses. Take them out of the case, unfold them, keep them near the phone and try again."
-                return
-            }
-
-            conn.refreshDeviceState()
-            try? await Task.sleep(nanoseconds: 3_500_000_000)
-            let st = conn.state
-            await conn.stop()
-
-            if let b = st.device?.battery {
-                battery = "\(b.percent)%"
-                phase = .idle
-                message = "Glasses connected"
-                detail = "Battery \(b.percent)%" + (b.charging ? " (charging)" : "")
-            } else {
-                phase = .idle
-                message = "Glasses connected"
-                detail = st.info.map { "Firmware \($0.build)" } ?? ""
-            }
-        }
-    }
+    func checkBattery() { quietCheck() }
 
     func importAll() {
         guard activeTask == nil else { return }
@@ -432,13 +387,12 @@ final class MytaModel: ObservableObject {
                 UIApplication.shared.isIdleTimerDisabled = false
                 activeTask = nil
             }
-            let receiver = AirshipReceiver(spool: spoolDir)
-            let drive = RlDriveResponder()
-            let hosts = RealSessionHostFactory(
-                transports: IOSTransportFactory(store: store),
-                responders: [SVC_AIRSHIP: receiver, SVC_RLDRIVE: drive]
-            )
-            let conn = GlassesConnection(store: store, hosts: hosts)
+            // Reuse the connection the app already holds; the importer lets go of it when done.
+            let l = liveConnection()
+            live = nil
+            let receiver = l.receiver
+            let hosts = l.hosts
+            let conn = l.conn
 
             let finisher = IOSMediaFinisher { [weak self] _ in
                 Task { @MainActor [weak self] in
@@ -467,7 +421,7 @@ final class MytaModel: ObservableObject {
                 refreshFiles()
                 phase = .done
                 message = savedCount > 0 ? "Imported \(savedCount) \(savedCount == 1 ? "file" : "files")" : "All done, nothing new"
-                detail = deletedCount > 0 ? "Cleared \(deletedCount) from the glasses" : ""
+                detail = ""
                 progress = nil
             } catch is CancellationError {
                 phase = .idle
@@ -478,8 +432,8 @@ final class MytaModel: ObservableObject {
                 await conn.stop()
                 refreshFiles()
                 phase = .failed
-                message = "Didn't finish"
-                detail = plain(error.localizedDescription)
+                message = plain(error.localizedDescription)
+                detail = ""
                 progress = nil
             }
         }
@@ -536,11 +490,11 @@ final class MytaModel: ObservableObject {
     }
 
     func plain(_ text: String) -> String {
-        if text.contains("did not connect") || text.contains("noAnswer") {
-            return "Couldn't reach your glasses. Take them out of the case, unfold them, keep them near the phone and try again."
+        if text.contains("did not connect") || text.contains("noAnswer") || text.contains("capture list") {
+            return "Glasses not found. Unfold them and try again."
         }
         if text.contains("could not join") || text.contains("did not start their network") || text.contains("did not answer the Wi-Fi") {
-            return "The glasses' Wi-Fi didn't connect. Try again; keep the glasses near the phone."
+            return "Glasses Wi-Fi didn't connect. Try again."
         }
         if text.contains("no glasses set up") {
             return "This iPhone doesn't own your glasses yet. Use the key button to restore ownership."

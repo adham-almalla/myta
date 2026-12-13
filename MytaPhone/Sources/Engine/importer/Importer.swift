@@ -9,9 +9,10 @@ public protocol MediaFinishing: Sendable {
     func finish(captureDir: URL, outDir: URL, log: @escaping @Sendable (String) -> Void) async throws
 }
 
-public struct ImporterError: Error, CustomStringConvertible, Sendable {
+public struct ImporterError: Error, CustomStringConvertible, LocalizedError, Sendable {
     public let message: String
     public var description: String { message }
+    public var errorDescription: String? { message }
     public init(_ message: String) { self.message = message }
 }
 
@@ -141,6 +142,8 @@ public final class Importer: @unchecked Sendable {
     }
 
     private func connectAndWaitReady() async throws {
+        // Already connected (the app keeps one connection open while it is on screen): use it as it is.
+        if connection.state.link == .ready { return }
         let stateStream = connection.stateStream()
         connection.start()
         let ready = await withTaskGroup(of: Bool.self) { group in

@@ -103,6 +103,10 @@ public final class BluetoothL2capTransport: NSObject, Transport, CBCentralManage
     private var sduStream: SduStream?
     private var connectContinuation: CheckedContinuation<Void, Error>?
     private var closed = false
+    /// L2CAP opens and PSM reads tried on this connect; the glasses often refuse the first while the link encrypts.
+    private var openTries = 0
+    private var readTries = 0
+    private var triedHeld = false
 
     public init(
         targetUUID: UUID?,
@@ -120,6 +124,12 @@ public final class BluetoothL2capTransport: NSObject, Transport, CBCentralManage
             lock.withLock {
                 self.closed = false
                 self.connectContinuation = cont
+                self.openTries = 0
+                self.readTries = 0
+                self.triedHeld = false
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 45) { [weak self] in
+                self?.failConnect(TransportConnectException(.noAnswer, "Couldn't reach the glasses within 45 seconds"))
             }
             DispatchQueue.main.async {
                 if self.central == nil {
@@ -234,6 +244,10 @@ public final class BluetoothL2capTransport: NSObject, Transport, CBCentralManage
             return old
         }
         pipe?.close()
+        // Dropped while still connecting: connect again (CoreBluetooth's connect never times out).
+        if pipe == nil, !lock.withLock({ closed }), lock.withLock({ connectContinuation != nil }) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { central.connect(peripheral, options: nil) }
+        }
     }
 
     // MARK: - CBPeripheralDelegate
@@ -255,6 +269,14 @@ public final class BluetoothL2capTransport: NSObject, Transport, CBCentralManage
     }
 
     public func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        // A read refused for encryption makes iOS pair; read again rather than guess the PSM.
+        if error != nil, characteristic.value == nil, lock.withLock({ readTries += 1; return readTries <= 5 }) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                guard let self, !self.lock.withLock({ self.closed }), peripheral.state == .connected else { return }
+                peripheral.readValue(for: characteristic)
+            }
+            return
+        }
         let resolved = characteristic.value.flatMap(parsePsm) ?? defaultL2capPsm
         openChannel(psm: resolved, on: peripheral)
     }
@@ -266,7 +288,18 @@ public final class BluetoothL2capTransport: NSObject, Transport, CBCentralManage
 
     public func peripheral(_ peripheral: CBPeripheral, didOpen channel: CBL2CAPChannel?, error: Error?) {
         guard let channel, error == nil else {
-            failConnect(TransportConnectException(.noAnswer, "L2CAP open failed: \(error?.localizedDescription ?? "?")", cause: error))
+            guard !lock.withLock({ closed }) else { return }
+            let tries = lock.withLock { () -> Int in openTries += 1; return openTries }
+            if tries < 6, let psm = lock.withLock({ self.psm }) {
+                // The glasses refuse a channel while the link is still pairing or encrypting; try again shortly.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                    guard let self, !self.lock.withLock({ self.closed }), peripheral.state == .connected else { return }
+                    peripheral.openL2CAPChannel(psm)
+                }
+                return
+            }
+            let code = (error as NSError?).map { " (\($0.domain) \($0.code))" } ?? ""
+            failConnect(TransportConnectException(.noAnswer, "L2CAP open failed: \(error?.localizedDescription ?? "?")\(code)", cause: error))
             return
         }
         let pipe = L2capStreamChannel(channel: channel)

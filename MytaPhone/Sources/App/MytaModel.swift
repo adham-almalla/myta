@@ -206,7 +206,9 @@ final class MytaModel: ObservableObject {
         if error is WrongOwnerError {
             return "These glasses belong to a different Meta account. Log in with the account they're set up with, or reset them."
         }
-        if let e = error as? TransportConnectException { return plain(e.description) }
+        if let e = error as? TransportConnectException {
+            return "Couldn't open a link to the glasses. Close the Meta AI app, put the glasses in pairing mode next to the phone, and try again.\n\n" + e.description
+        }
         let text = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         if text.contains("timed out") || text.contains("stopped answering") || text.contains("closed") {
             return "Lost the glasses. Put them in pairing mode, keep them next to your iPhone, close the Meta AI app, and try again."

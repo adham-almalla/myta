@@ -254,11 +254,24 @@ public final class Importer: @unchecked Sendable {
         }
     }
 
-    private func overSoftAp(bundle: IdentityBundle, hotspot: HotspotJoining) async -> Bool {
+    /// One hotspot name and password for this phone, made once and kept, so the phone remembers the network.
+    private func softApCredentials() -> (String, String) {
+        let defaults = UserDefaults.standard
+        if let ssid = defaults.string(forKey: "softApSsid"), let pass = defaults.string(forKey: "softApPassword"),
+           ssid.hasPrefix("Myta-") {
+            return (ssid, pass)
+        }
         let ssidChars = Array("abcdefghjkmnpqrstuvwxyz23456789")
         let passChars = Array("abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789")
-        let ssid = "Visor-" + String((0..<4).map { _ in ssidChars.randomElement()! })
-        let password = String((0..<16).map { _ in passChars.randomElement()! })
+        let ssid = "Myta-" + String((0..<4).map { _ in ssidChars.randomElement()! })
+        let pass = String((0..<16).map { _ in passChars.randomElement()! })
+        defaults.set(ssid, forKey: "softApSsid")
+        defaults.set(pass, forKey: "softApPassword")
+        return (ssid, pass)
+    }
+
+    private func overSoftAp(bundle: IdentityBundle, hotspot: HotspotJoining) async -> Bool {
+        let (ssid, password) = softApCredentials()
         lock.withLock {
             softApSsid = ssid
             softApPassword = password
@@ -291,8 +304,7 @@ public final class Importer: @unchecked Sendable {
 
         let target = GlassesTarget(link: .wifi(host: addr, port: info.port), serial: bundle.serial)
         let ok = await receiveOverWifi(target: target, bundle: bundle)
-
-        await hotspot.forget(ssid: info.ssid)
+        // The network is kept on the phone (same name and password every time), so iOS asks to join it only once.
         connection.resume()
         _ = await waitForReady(timeoutSeconds: 60)
         connection.submit { link in

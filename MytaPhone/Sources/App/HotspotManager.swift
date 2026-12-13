@@ -8,10 +8,11 @@ public final class HotspotManager: HotspotJoining, @unchecked Sendable {
 
     public func join(ssid: String, password: String) async throws {
         let config = NEHotspotConfiguration(ssid: ssid, passphrase: password, isWEP: false)
-        config.joinOnce = true
+        // Remembered, not join-once: iOS asks the first time only.
+        config.joinOnce = false
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             NEHotspotConfigurationManager.shared.apply(config) { error in
-                if let error {
+                if let error, (error as NSError).code != NEHotspotConfigurationError.alreadyAssociated.rawValue {
                     cont.resume(throwing: error)
                 } else {
                     cont.resume()

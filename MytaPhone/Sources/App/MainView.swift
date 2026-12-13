@@ -7,6 +7,7 @@ struct MainView: View {
     @State private var pulse = false
     @State private var showSettings = false
     @State private var showRestorePicker = false
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         VStack(spacing: 0) {
@@ -59,6 +60,11 @@ struct MainView: View {
         }
         .background(Color.black.ignoresSafeArea())
         .preferredColorScheme(.dark)
+        .onAppear { model.quietCheck() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { model.quietCheck() } else if phase == .background { model.cancelQuietCheck() }
+        }
+        .onChange(of: showSettings) { _, open in if open { model.cancelQuietCheck() } }
         .sheet(isPresented: $showSettings) {
             SettingsSheet(store: model.store, busy: $model.settingsOpen)
         }
@@ -79,8 +85,14 @@ struct MainView: View {
             Spacer()
             Button { model.checkBattery() } label: {
                 HStack(spacing: 5) {
-                    Image(systemName: batterySymbol)
-                    if let battery = model.battery {
+                    if model.glassesStatus == "Checking\u{2026}" {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: model.glassesStatus == nil ? batterySymbol : "antenna.radiowaves.left.and.right.slash")
+                    }
+                    if let status = model.glassesStatus {
+                        Text(status)
+                    } else if let battery = model.battery {
                         Text(battery).monospacedDigit()
                     }
                 }

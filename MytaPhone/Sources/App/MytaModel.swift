@@ -57,6 +57,11 @@ final class MytaModel: ObservableObject {
     }
     @Published var settingsOpen = false
     @Published var showWelcome: Bool
+    /// The quiet check on open: nil when idle, else what to show in the battery chip.
+    @Published var glassesStatus: String?
+
+    private var quietTask: Task<Void, Never>?
+    private var quietConn: GlassesConnection?
     /// New setup: Meta's login page while it is open.
     @Published var loginURL: URL?
 
@@ -154,6 +159,7 @@ final class MytaModel: ObservableObject {
         detail = ""
         progress = nil
         activeTask = Task {
+            await endQuietCheck()
             defer { activeTask = nil }
             do {
                 try await webLogin.finish(redirect: redirect, request: request)
@@ -191,6 +197,7 @@ final class MytaModel: ObservableObject {
         phase = .idle
         message = "Your glasses are set up"
         detail = "This iPhone is now their owner. Ready to import."
+        Task { @MainActor in try? await Task.sleep(nanoseconds: 500_000_000); self.quietCheck() }
     }
 
     private func show(_ step: ProvisionStep) {
@@ -226,6 +233,7 @@ final class MytaModel: ObservableObject {
         progress = nil
 
         activeTask = Task {
+            await endQuietCheck()
             defer { activeTask = nil }
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -262,6 +270,7 @@ final class MytaModel: ObservableObject {
                 showWelcome = false
                 phase = .idle
                 message = "Ownership restored"
+                Task { @MainActor in try? await Task.sleep(nanoseconds: 500_000_000); self.quietCheck() }
                 if discovered != nil {
                     detail = "Found your glasses. Ready to import."
                 } else {
@@ -275,6 +284,73 @@ final class MytaModel: ObservableObject {
         }
     }
 
+    /// On open and on coming back to the app: connect quietly and show battery and firmware, without blocking Import.
+    func quietCheck() {
+        guard activeTask == nil, quietTask == nil, !showWelcome, !settingsOpen, ownsGlasses else { return }
+        glassesStatus = "Checking\u{2026}"
+        quietTask = Task {
+            defer { quietTask = nil; quietConn = nil }
+            let receiver = AirshipReceiver(spool: spoolDir)
+            let drive = RlDriveResponder()
+            let hosts = RealSessionHostFactory(
+                transports: IOSTransportFactory(store: store),
+                responders: [SVC_AIRSHIP: receiver, SVC_RLDRIVE: drive]
+            )
+            let conn = GlassesConnection(store: store, hosts: hosts)
+            quietConn = conn
+            conn.start()
+            let stream = conn.stateStream()
+            let connected = await withTaskGroup(of: Bool.self) { group in
+                group.addTask {
+                    for await st in stream where st.link == .ready { return true }
+                    return false
+                }
+                group.addTask {
+                    try? await Task.sleep(nanoseconds: 20_000_000_000)
+                    return false
+                }
+                let ok = await group.next() ?? false
+                group.cancelAll()
+                return ok
+            }
+            if Task.isCancelled { await conn.stop(); return }
+            guard connected else {
+                await conn.stop()
+                glassesStatus = "Not nearby"
+                return
+            }
+            conn.refreshDeviceState()
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            let st = conn.state
+            await conn.stop()
+            if Task.isCancelled { return }
+            glassesStatus = nil
+            if let b = st.device?.battery {
+                battery = "\(b.percent)%"
+                if phase == .idle {
+                    message = "Glasses connected"
+                    detail = "Battery \(b.percent)%" + (b.charging ? " (charging)" : "") + (st.info.map { " \u{00B7} Firmware \($0.build)" } ?? "")
+                }
+            } else if phase == .idle {
+                message = "Glasses connected"
+                detail = st.info.map { "Firmware \($0.build)" } ?? ""
+            }
+        }
+    }
+
+    /// Stop the quiet check so something else can use the glasses.
+    func endQuietCheck() async {
+        guard let task = quietTask else { return }
+        task.cancel()
+        if let conn = quietConn { await conn.stop() }
+        _ = await task.value
+        glassesStatus = nil
+    }
+
+    func cancelQuietCheck() {
+        Task { await endQuietCheck() }
+    }
+
     func checkBattery() {
         guard activeTask == nil else { return }
         phase = .working
@@ -283,6 +359,7 @@ final class MytaModel: ObservableObject {
         progress = nil
 
         activeTask = Task {
+            await endQuietCheck()
             defer { activeTask = nil }
             let receiver = AirshipReceiver(spool: spoolDir)
             let drive = RlDriveResponder()
@@ -350,6 +427,7 @@ final class MytaModel: ObservableObject {
         UIApplication.shared.isIdleTimerDisabled = true
 
         activeTask = Task {
+            await endQuietCheck()
             defer {
                 UIApplication.shared.isIdleTimerDisabled = false
                 activeTask = nil

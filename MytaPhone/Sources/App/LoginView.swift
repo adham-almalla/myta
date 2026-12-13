@@ -1,0 +1,91 @@
+import SwiftUI
+import WebKit
+
+/// Meta's login in a private web view that keeps nothing (no cookies, no history). When Meta sends the browser to its
+/// redirect address with the code, Myta takes the address instead of loading it. Port of the Mac's MetaLoginView.
+struct LoginSheet: View {
+    @EnvironmentObject var model: MytaModel
+    let url: URL
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                Text("Use a password or an email code; passkeys don't work. Myta forgets the login once setup ends.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal)
+                    .padding(.bottom, 8)
+                MetaLoginView(url: url) { model.finishLogin($0) }
+            }
+            .navigationTitle("Log in to Meta")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { model.cancelLogin() }
+                }
+            }
+        }
+    }
+}
+
+struct MetaLoginView: UIViewRepresentable {
+    let url: URL
+    let redirected: (String) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(redirected) }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let view = WKWebView(frame: .zero, configuration: config)
+        // Meta's page treats unknown embedded browsers differently; look like Safari.
+        view.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+        view.navigationDelegate = context.coordinator
+        view.uiDelegate = context.coordinator
+        view.load(URLRequest(url: url))
+        return view
+    }
+
+    func updateUIView(_ view: WKWebView, context: Context) {}
+
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+        private let redirected: (String) -> Void
+        private var handed = false
+
+        init(_ redirected: @escaping (String) -> Void) { self.redirected = redirected }
+
+        /// Meta's redirect with the code, on its web address or an app scheme.
+        private func isRedirect(_ url: URL) -> Bool {
+            let hasCode = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains { $0.name == "code" } == true
+            guard hasCode else { return false }
+            if url.host == "accounts.meta.com" && url.path.contains("/native/oidc/redirect") { return true }
+            return url.scheme != "https" && url.scheme != "http"
+        }
+
+        private func hand(_ url: URL) {
+            guard !handed else { return }
+            handed = true
+            redirected(url.absoluteString)
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                     decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+            if let url = action.request.url, isRedirect(url) {
+                decisionHandler(.cancel)
+                hand(url)
+                return
+            }
+            decisionHandler(.allow)
+        }
+
+        /// A page that opens a new window ("Continue" in some flows): load it here instead.
+        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                     for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+            if let url = action.request.url {
+                if isRedirect(url) { hand(url) } else { webView.load(action.request) }
+            }
+            return nil
+        }
+    }
+}

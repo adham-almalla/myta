@@ -11,3 +11,4 @@ MytaPhone/build/
 MytaPhone/.build/
 MytaPhone/MytaPhone.xcodeproj/
 MytaPhone/Info.plist
+MytaPhone/Sources/Engine/identity/MetaTokens.generated.swift

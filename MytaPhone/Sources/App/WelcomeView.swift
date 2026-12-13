@@ -26,10 +26,10 @@ struct WelcomeView: View {
                 .shadow(color: Color.notDoneRed.opacity(0.6), radius: 24)
 
             VStack(spacing: 10) {
-                Text("Restore ownership")
+                Text("Welcome to Myta")
                     .font(.system(size: 26, weight: .bold))
                     .foregroundStyle(.white)
-                Text("The .mytakey file comes from the Myta Mac app (Ownership button \u{2192} Back up ownership\u{2026}).")
+                Text("Make this iPhone the owner of your glasses.")
                     .font(.system(size: 14))
                     .foregroundStyle(.white.opacity(0.65))
                     .multilineTextAlignment(.center)
@@ -47,20 +47,23 @@ struct WelcomeView: View {
                             .font(.system(size: 13))
                             .foregroundStyle(.white.opacity(0.6))
                             .multilineTextAlignment(.center)
+                            .padding(.horizontal, 32)
                     }
                 }
             } else {
-                Button {
-                    showPicker = true
-                } label: {
-                    Text("Restore ownership\u{2026}")
-                        .font(.system(size: 17, weight: .semibold))
-                        .frame(maxWidth: 240)
-                        .padding(.vertical, 14)
+                VStack(spacing: 12) {
+                    choice(
+                        title: "New setup",
+                        detail: "First time, or after a reset. Log in to Meta once; Myta forgets the login afterwards.",
+                        icon: "sparkles"
+                    ) { model.startNewSetup() }
+                    choice(
+                        title: "I have an ownership backup",
+                        detail: "Already set up on a Mac. Pick your .mytakey file. No Meta login.",
+                        icon: "key"
+                    ) { showPicker = true }
                 }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-                .tint(Color.mytaAccent)
+                .padding(.horizontal, 20)
             }
 
             if model.phase == .failed, !model.detail.isEmpty {
@@ -75,6 +78,9 @@ struct WelcomeView: View {
         }
         .background(Color.black.ignoresSafeArea())
         .preferredColorScheme(.dark)
+        .sheet(isPresented: Binding(get: { model.loginURL != nil }, set: { if !$0 { model.cancelLogin() } })) {
+            if let url = model.loginURL { LoginSheet(url: url).environmentObject(model) }
+        }
         .fileImporter(
             isPresented: $showPicker,
             allowedContentTypes: [.mytakey, .json, .item],
@@ -84,5 +90,30 @@ struct WelcomeView: View {
                 model.restore(from: url)
             }
         }
+    }
+
+    private func choice(title: String, detail: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 16) {
+                Image(systemName: icon)
+                    .font(.system(size: 22))
+                    .frame(width: 36)
+                    .foregroundStyle(Color.mytaAccent)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+                    Text(detail)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.white.opacity(0.6))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").foregroundStyle(.white.opacity(0.4))
+            }
+            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
+            .contentShape(RoundedRectangle(cornerRadius: 16))
+        }
+        .buttonStyle(.plain)
     }
 }

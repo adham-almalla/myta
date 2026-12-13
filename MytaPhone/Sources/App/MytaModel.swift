@@ -57,6 +57,11 @@ final class MytaModel: ObservableObject {
     }
     @Published var settingsOpen = false
     @Published var showWelcome: Bool
+    /// New setup: Meta's login page while it is open.
+    @Published var loginURL: URL?
+
+    private let webLogin = WebLoginSource()
+    private var loginRequest: AuthorizeRequest?
 
     let store: IdentityStore
     let appSupportDir: URL
@@ -120,6 +125,93 @@ final class MytaModel: ObservableObject {
         message = "Stopped"
         detail = ""
         progress = nil
+    }
+
+    // New setup, step 1: Meta's login, shown inside Myta. The login is held in memory and dropped after setup.
+    func startNewSetup() {
+        guard activeTask == nil else { return }
+        let request = webLogin.begin()
+        loginRequest = request
+        phase = .idle
+        detail = ""
+        loginURL = URL(string: request.url)
+    }
+
+    func cancelLogin() {
+        loginURL = nil
+        loginRequest = nil
+    }
+
+    // Step 2: the login page reached Meta's redirect. Exchange its code, then set up the glasses.
+    func finishLogin(_ redirect: String) {
+        guard let request = loginRequest, activeTask == nil else { return }
+        loginURL = nil
+        loginRequest = nil
+        phase = .working
+        message = "Checking the login"
+        detail = ""
+        progress = nil
+        activeTask = Task {
+            defer { activeTask = nil }
+            do {
+                try await webLogin.finish(redirect: redirect, request: request)
+                try await setUpGlasses()
+            } catch {
+                webLogin.logOut()
+                phase = .failed
+                message = "Didn't finish"
+                detail = setupProblem(error)
+            }
+        }
+    }
+
+    // Step 3: make this iPhone the glasses' owner, then forget the Meta login.
+    private func setUpGlasses() async throws {
+        message = "Looking for your glasses"
+        detail = "Put them in pairing mode: case open, hold the case button until the light flashes blue."
+        let found = UUIDBox()
+        let transport = BluetoothL2capTransport(targetUUID: nil) { found.set($0) }
+        // Reuse a key this phone already has, so a Mac sharing it keeps working.
+        let existing = try? store.ownerKeyPem()
+        let result = try await provision(transport: transport, source: webLogin, existingKeyPem: existing ?? nil) { step in
+            Task { @MainActor in self.show(step) }
+        }
+        webLogin.logOut()
+        try store.save(IdentityBundle(
+            privateKeyPem: result.keyPem,
+            glassesAddress: found.get()?.uuidString ?? "",
+            serial: result.serial,
+            createdAt: nowIso(),
+            provenance: "change-owner",
+            state: BundleState.UNVERIFIED
+        ))
+        showWelcome = false
+        phase = .idle
+        message = "Your glasses are set up"
+        detail = "This iPhone is now their owner. Ready to import."
+    }
+
+    private func show(_ step: ProvisionStep) {
+        switch step {
+        case .token: message = "Checking the login"
+        case .connect: message = "Connecting to your glasses"
+        case .secureLink: message = "Securing the connection"; detail = "Keep the glasses close to your iPhone."
+        case .identity, .skipChallenge: message = "Reading the glasses"
+        case .pairRequest, .pair: message = "Registering with Meta"
+        case .startChangeOwner, .finishChangeOwner: message = "Making this iPhone the owner"
+        }
+    }
+
+    private func setupProblem(_ error: Error) -> String {
+        if error is WrongOwnerError {
+            return "These glasses belong to a different Meta account. Log in with the account they're set up with, or reset them."
+        }
+        if let e = error as? TransportConnectException { return plain(e.description) }
+        let text = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        if text.contains("timed out") || text.contains("stopped answering") || text.contains("closed") {
+            return "Lost the glasses. Put them in pairing mode, keep them next to your iPhone, close the Meta AI app, and try again."
+        }
+        return plain(text)
     }
 
     func restore(from url: URL) {
@@ -379,4 +471,12 @@ extension Color {
     static let mytaAccent = Color(red: 0.33, green: 0.27, blue: 1.0)
     static let doneGreen = Color(red: 0.2, green: 0.8, blue: 0.4)
     static let notDoneRed = Color(red: 0.95, green: 0.27, blue: 0.27)
+}
+
+/// The Bluetooth id the transport found, handed back from its callback.
+private final class UUIDBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: UUID?
+    func set(_ uuid: UUID) { lock.withLock { value = uuid } }
+    func get() -> UUID? { lock.withLock { value } }
 }

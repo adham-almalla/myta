@@ -289,17 +289,34 @@ final class MytaModel: ObservableObject {
         let conn: GlassesConnection
         let receiver: AirshipReceiver
         let hosts: RealSessionHostFactory
+        let assistant: ButtonAssistant
+        let watch: Task<Void, Never>
     }
     private var live: Live?
 
     private func liveConnection() -> Live {
         if let live { return live }
         let receiver = AirshipReceiver(spool: spoolDir)
+        // The assistant button: what you say goes to Grok Bot, and the glasses say "Sent".
+        let assistant = ButtonAssistant { words in await GrokBot.send(words) }
         let hosts = RealSessionHostFactory(
             transports: IOSTransportFactory(store: store),
-            responders: [SVC_AIRSHIP: receiver, SVC_RLDRIVE: RlDriveResponder()]
+            responders: [SVC_AIRSHIP: receiver, SVC_RLDRIVE: RlDriveResponder(), SVC_ASSISTANT: assistant]
         )
-        let made = Live(conn: GlassesConnection(store: store, hosts: hosts), receiver: receiver, hosts: hosts)
+        let conn = GlassesConnection(store: store, hosts: hosts)
+        // Register as the glasses' assistant each time the link comes up, while Grok Bot is on.
+        let watch = Task { @MainActor in
+            var wasReady = false
+            for await st in conn.stateStream() {
+                let ready = st.link == .ready
+                if ready, !wasReady, GrokBot.shared.enabled {
+                    conn.submit { mux in Task { await assistant.register(on: mux) } }
+                }
+                if !ready { assistant.forget() }
+                wasReady = ready
+            }
+        }
+        let made = Live(conn: conn, receiver: receiver, hosts: hosts, assistant: assistant, watch: watch)
         live = made
         return made
     }
@@ -358,7 +375,17 @@ final class MytaModel: ObservableObject {
         await endQuietCheck()
         if let l = live {
             live = nil
+            l.watch.cancel()
             await l.conn.stop()
+        }
+    }
+
+    /// Going to the background: with Grok Bot on, stay connected so the button keeps working.
+    func enterBackground() {
+        if GrokBot.shared.enabled, live != nil, activeTask == nil {
+            Task { await endQuietCheck() }
+        } else {
+            cancelQuietCheck()
         }
     }
 
@@ -390,6 +417,7 @@ final class MytaModel: ObservableObject {
             // Reuse the connection the app already holds; the importer lets go of it when done.
             let l = liveConnection()
             live = nil
+            l.watch.cancel()
             let receiver = l.receiver
             let hosts = l.hosts
             let conn = l.conn

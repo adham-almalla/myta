@@ -1,0 +1,333 @@
+import Compression
+import Foundation
+
+/// svc15, the glasses' assistant. Ported from Visor's Assistant.kt, cut down to one job: take what the wearer says after
+/// pressing the assistant button, hand the words to `onWords`, and have the glasses say the short reply it returns.
+public let SVC_ASSISTANT = 15
+
+public final class ButtonAssistant: Responder, @unchecked Sendable {
+    /// The words heard; returns what the glasses should say ("Sent").
+    private let onWords: @Sendable (String) async -> String
+    private let log: @Sendable (String) -> Void
+    private let lock = NSLock()
+    private var link: Link?
+
+    public init(log: @escaping @Sendable (String) -> Void = { _ in }, onWords: @escaping @Sendable (String) async -> String) {
+        self.onWords = onWords
+        self.log = log
+    }
+
+    private final class Link: @unchecked Sendable {
+        let mux: DataXConnection
+        let lock = NSLock()
+        var m0: Int?
+        var s0: Int?
+        var proto = 0
+        var simplified = true
+        var m0Answered = false
+        var s0Answered = false
+        var confirmed = Set<String>()
+        var taken = Set<String>()
+        var segments: [String: (Int, Int, Data)] = [:]
+        init(mux: DataXConnection) { self.mux = mux }
+    }
+
+    // MARK: - Bring-up
+
+    /// Register as the glasses' assistant on this connection. Call once the link is ready, off the session loop.
+    public func register(on mux: DataXConnection) async {
+        let l = Link(mux: mux)
+        lock.withLock { link = l }
+        do {
+            let client = UUID().uuidString.lowercased()
+            let session = "\(nowMs())-\(UUID().uuidString.lowercased())"
+            func registration(_ endpoint: String) -> Data {
+                Wire.fieldBytes(1, Data(session.utf8)) + Wire.fieldBytes(2, Data(client.utf8)) +
+                    Wire.fieldBytes(3, Data(endpoint.utf8)) + Wire.fieldVarint(4, 2)
+            }
+            let m0 = mux.openChannel(serviceId: SVC_ASSISTANT)
+            l.lock.withLock { l.m0 = m0 }
+            try await mux.send(m0, payload: registration("\(client)-m0"), messageType: MT_INIT_MESSAGE_REQUEST, serviceId: SVC_ASSISTANT)
+            await waitFor(4) { l.lock.withLock { l.m0Answered } }
+            let s0 = mux.openChannel(serviceId: SVC_ASSISTANT)
+            l.lock.withLock { l.s0 = s0 }
+            try await mux.send(s0, payload: registration("\(client)-s0"), messageType: MT_INIT_STREAM_REQUEST, serviceId: SVC_ASSISTANT)
+            await waitFor(4) { l.lock.withLock { l.s0Answered } }
+
+            func id() -> Data { Wire.fieldBytes(1, Data(UUID().uuidString.lowercased().utf8)) }
+            let resources: [(Int, Data)] = [
+                (MT_PAIRED_DEVICE_ANDROID, Wire.fieldBytes(1, Data("\(nowMs())-\(UUID().uuidString.lowercased())".utf8))),
+                (MT_AIR_RESOURCES_UNAVAILABLE, id()),
+                (MT_LIVE_MODE_AIR_RESOURCES_UNAVAILABLE, id()),
+                (MT_DEVICE_ACTIVE, Data()),
+                (MT_NUM_OF_DEVICES_PAIRED, Data("1".utf8)),
+                (MT_LIVE_MODE_AIR_RESOURCES_AVAILABLE, id()),
+                (MT_AIR_RESOURCES_AVAILABLE, id()),
+            ]
+            for (type, payload) in resources {
+                try await mux.send(m0, payload: payload, messageType: type)
+                try await Task.sleep(nanoseconds: 30_000_000)
+            }
+            try await announceSession(mux, m0)
+            log("Assistant registered (protocol \(l.lock.withLock { l.proto }))")
+        } catch {
+            log("Assistant registration failed: \(error)")
+        }
+    }
+
+    public func forget() { lock.withLock { link = nil } }
+
+    private func announceSession(_ mux: DataXConnection, _ m0: Int) async throws {
+        let sid = UUID().uuidString.lowercased()
+        let sessionString = "\(nowMs())-\(UUID().uuidString.lowercased())"
+        let open = ThriftWriter().str(1, sid).bool(2, true).bool(3, false)
+            .str(4, UUID().uuidString.uppercased()).str(5, "prod.facebookvirtualassistant.com")
+            .str(6, "ble").str(10, sessionString).bool(11, false).bool(13, true).bool(14, false).done()
+        let stepA = ThriftWriter().str(1, sid).bool(2, false).bool(3, false).i32(4, 1).bool(7, false).done()
+        let stepB = ThriftWriter().str(1, sid).bool(2, true).bool(3, false).i32(4, 2).done()
+        let close = ThriftWriter().str(1, sid).i32(2, 1).i32(3, 0).done()
+        for (event, body) in [(EV_MWA_INTERACTION_CREATION_SUCCESS, open), (EV_SERVER_CONNECTION_STATUS, stepA),
+                              (EV_SERVER_CONNECTION_STATUS, stepB), (EV_LIVE_AI_CLIENT_RECEIVED_FIRST_FRAME, close)] {
+            try await mux.send(m0, payload: netEvent(event, body), messageType: MT_NET_EVENT)
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+    }
+
+    // MARK: - Responder
+
+    public func respond(message: DataXMessage, connection: DataXConnection) async throws {
+        guard let l = lock.withLock({ link }), l.mux === connection else { return }
+        let payload = message.payload
+        switch message.info.messageType {
+        case MT_INIT_MESSAGE_RESPONSE:
+            var p = 0
+            if payload.count > 4 { p = Int((try? Wire.parse(payload).varint(1)) ?? 0) }
+            else if payload.count == 4 { p = Int(payload.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).littleEndian }) }
+            l.lock.withLock { l.proto = p; l.m0Answered = true }
+        case MT_INIT_STREAM_RESPONSE:
+            l.lock.withLock { l.s0Answered = true }
+        case MT_ENVELOPE:
+            guard let m0 = l.lock.withLock({ l.m0 }), let env = try? Wire.parse(payload) else { return }
+            if env.has(1) { try await l.mux.send(m0, payload: Wire.fieldVarint(1, env.varint(1)), messageType: MT_ENVELOPE_ACK) }
+            try await inner(l, Int(env.varint(2)), env.bytes(3))
+        case MT_NET_EVENT, MT_START_INTERACTION, MT_SEGMENTED_HEADER, MT_SEGMENTED_BUFFER:
+            try await inner(l, message.info.messageType, payload)
+        default:
+            return
+        }
+    }
+
+    private func inner(_ l: Link, _ type: Int, _ blob: Data) async throws {
+        guard let m0 = l.lock.withLock({ l.m0 }) else { return }
+        if type == MT_SEGMENTED_HEADER || type == MT_SEGMENTED_BUFFER { return try await segment(l, type, blob) }
+        guard type == MT_NET_EVENT, let event = try? parseNetEvent(blob) else { return }
+        let fields = (try? Thrift.loads(event.body)) ?? [:]
+        switch event.id {
+        case EV_SESSION_MODE_UPDATE_RESPONSE:
+            let id = text(fields[1])
+            if int(fields[2]) == 2 { return } // Live AI: not ours
+            // The glasses wait for this before they hand over the words.
+            if !id.isEmpty, l.lock.withLock({ l.confirmed.insert(id).inserted }) {
+                try await l.mux.send(m0, payload: netEvent(EV_START_OF_USER_SPEECH, ThriftWriter().str(1, id).done()), messageType: MT_NET_EVENT)
+            }
+        case EV_SESSION_STATE_UPDATE:
+            let w = ThriftWriter()
+            for f in fields.keys.sorted() { if let v = fields[f] as? Int64 { w.i32(f, Int32(truncatingIfNeeded: v)) } }
+            try await l.mux.send(m0, payload: netEvent(EV_SESSION_STATE_BROADCAST, w.done()), messageType: MT_NET_EVENT)
+        case EV_ACTION_FULFILLMENT_REQUEST:
+            let id = text(strct(fields[1])[1])
+            try await l.mux.send(m0, payload: netEvent(EV_ACTION_FULFILLMENT_RESPONSE, ThriftWriter().str(1, id).bool(2, true).done()), messageType: MT_NET_EVENT)
+        case EV_FULFILLMENT_REQUEST:
+            let interaction = text(fields[1])
+            let words = text(strct(strct(fields[2])[1])[1]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !interaction.isEmpty, l.lock.withLock({ l.taken.insert(interaction).inserted }) else { return }
+            l.lock.withLock { l.simplified = (fields[30] as? Bool) != false }
+            log("Heard \"\(words)\"")
+            Task { await self.handle(l, interaction: interaction, words: words) }
+        default:
+            return
+        }
+    }
+
+    private func handle(_ l: Link, interaction: String, words: String) async {
+        let reply = words.isEmpty ? "I didn't catch that." : await onWords(words)
+        do { try await speak(l, interaction: interaction, transcript: words, text: reply) }
+        catch { log("Couldn't answer on the glasses: \(error)") }
+    }
+
+    private func segment(_ l: Link, _ type: Int, _ blob: Data) async throws {
+        guard let f = try? Wire.parse(blob) else { return }
+        let id = String(decoding: f.bytes(type == MT_SEGMENTED_HEADER ? 3 : 2), as: UTF8.self)
+        if type == MT_SEGMENTED_HEADER {
+            l.lock.withLock { l.segments[id] = (Int(f.varint(1)), Int(f.varint(2)), Data()) }
+            return
+        }
+        let done: (Int, Data)? = l.lock.withLock {
+            guard var s = l.segments[id] else { return nil }
+            s.2.append(f.bytes(1))
+            if f.varint(3) == 0 { l.segments[id] = s; return nil }
+            l.segments[id] = nil
+            return s.2.count == s.1 ? (s.0, s.2) : nil
+        }
+        if let (kind, bytes) = done { try await inner(l, kind, bytes) }
+    }
+
+    // MARK: - Speaking
+
+    /// The reply in the glasses' own voice: ev71, ev52, ev342, then a VARM that streams nothing and ev60 with the text.
+    private func speak(_ l: Link, interaction: String, transcript: String, text: String) async throws {
+        guard let m0 = l.lock.withLock({ l.m0 }) else { return }
+        let e71 = ThriftWriter().str(1, interaction).done()
+        let e52 = ThriftWriter().str(1, transcript.isEmpty ? text : transcript).i32(2, 0).str(4, "").bool(7, false).str(8, interaction).done()
+        let e342 = ThriftWriter().str(1, interaction).bool(2, false).str(3, REPLY_INTENT).bool(4, false).done()
+        try await sendNetEvent(l, m0, netEvent(EV_START_OF_USER_SPEECH, e71), type: MT_NET_EVENT)
+        try await Task.sleep(nanoseconds: 20_000_000)
+        try await sendNetEvent(l, m0, netEvent(EV_FINAL_TRANSCRIPTION, e52), type: 0)
+        try await Task.sleep(nanoseconds: 20_000_000)
+        try await sendNetEvent(l, m0, netEvent(EV_ON_PHONE_UNDERSTANDING, e342), type: 0)
+        try await Task.sleep(nanoseconds: 20_000_000)
+
+        let answer = netEvent(EV_VOICE_ACTION_RESPONSE, try varm(interactionId: interaction, transcript: transcript, text: text))
+        let result = ThriftWriter().str(1, text).i32(2, 1).bool(3, false).bool(4, false).bool(7, false).bool(8, false).bool(11, false).done()
+        let complete = netEvent(EV_MWA_VOICE_INTERACTION_COMPLETE,
+                                ThriftWriter().str(1, interaction).i32(2, 1000).str(3, "").struct(4, result).done())
+        let simplified = l.lock.withLock { l.simplified }
+        for event in simplified ? [answer, complete] : [complete, answer] {
+            try await sendNetEvent(l, m0, event, type: MT_NET_EVENT)
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let mono = Int32(truncatingIfNeeded: nowMs() & 0xFFFF)
+        let e392 = ThriftWriter().str(1, "VoiceActionResponseMessage").i32(2, mono).i32(3, 1).done()
+        try await l.mux.send(m0, payload: netEvent(EV_KEEP_AIR_SESSION_ALIVE, e392), messageType: MT_NET_EVENT)
+        log("Said \"\(text)\"")
+    }
+
+    /// Over 1 KB, to glasses of assistant protocol 1 or later, as a segmented message.
+    private func sendNetEvent(_ l: Link, _ m0: Int, _ event: Data, type: Int) async throws {
+        let proto = l.lock.withLock { l.proto }
+        if event.count <= 1024 || proto == 0 { return try await l.mux.send(m0, payload: event, messageType: type) }
+        let id = Data(UUID().uuidString.lowercased().utf8)
+        try await l.mux.send(m0, payload: Wire.fieldVarint(1, Int64(MT_NET_EVENT)) + Wire.fieldVarint(2, Int64(event.count)) + Wire.fieldBytes(3, id),
+                             messageType: MT_SEGMENTED_HEADER)
+        var at = 0
+        while at < event.count {
+            let end = min(event.count, at + 1024)
+            let piece = Wire.fieldBytes(1, event.subdata(in: at..<end)) + Wire.fieldBytes(2, id) + Wire.fieldVarint(3, end == event.count ? 1 : 0)
+            try await l.mux.send(m0, payload: piece, messageType: MT_SEGMENTED_BUFFER)
+            at = end
+        }
+    }
+
+    private func waitFor(_ seconds: Double, _ done: () -> Bool) async {
+        let until = Date().addingTimeInterval(seconds)
+        while !done() && Date() < until { try? await Task.sleep(nanoseconds: 50_000_000) }
+    }
+}
+
+// MARK: - Wire constants and helpers (from Visor's Oxide.kt)
+
+let MT_PAIRED_DEVICE_ANDROID = 11
+let MT_INIT_MESSAGE_REQUEST = 1000
+let MT_INIT_MESSAGE_RESPONSE = 1001
+let MT_SEGMENTED_HEADER = 1002
+let MT_SEGMENTED_BUFFER = 1003
+let MT_NET_EVENT = 1010
+let MT_DEVICE_ACTIVE = 1016
+let MT_START_INTERACTION = 1023
+let MT_NUM_OF_DEVICES_PAIRED = 1029
+let MT_AIR_RESOURCES_UNAVAILABLE = 1031
+let MT_AIR_RESOURCES_AVAILABLE = 1032
+let MT_LIVE_MODE_AIR_RESOURCES_UNAVAILABLE = 1038
+let MT_LIVE_MODE_AIR_RESOURCES_AVAILABLE = 1039
+let MT_INIT_STREAM_REQUEST = 5000
+let MT_INIT_STREAM_RESPONSE = 5001
+let MT_ENVELOPE = 9000
+let MT_ENVELOPE_ACK = 9001
+
+let EV_FINAL_TRANSCRIPTION = 52
+let EV_VOICE_ACTION_RESPONSE = 53
+let EV_ACTION_FULFILLMENT_REQUEST = 55
+let EV_FULFILLMENT_REQUEST = 57
+let EV_MWA_VOICE_INTERACTION_COMPLETE = 60
+let EV_ACTION_FULFILLMENT_RESPONSE = 67
+let EV_START_OF_USER_SPEECH = 71
+let EV_LIVE_AI_CLIENT_RECEIVED_FIRST_FRAME = 262
+let EV_SERVER_CONNECTION_STATUS = 263
+let EV_MWA_INTERACTION_CREATION_SUCCESS = 265
+let EV_SESSION_MODE_UPDATE_RESPONSE = 289
+let EV_SESSION_STATE_BROADCAST = 333
+let EV_SESSION_STATE_UPDATE = 339
+let EV_ON_PHONE_UNDERSTANDING = 342
+let EV_KEEP_AIR_SESSION_ALIVE = 392
+let REPLY_INTENT = "IN:GET_WEATHER"
+
+/// The svc15 carrier. Field 4 must be I64, or the glasses drop the event.
+func netEvent(_ eventId: Int, _ body: Data) -> Data {
+    ThriftWriter().i32(1, Int32(eventId)).str(2, body).bool(3, false).i64(4, Int64(body.count)).bool(11, false).done()
+}
+
+private func parseNetEvent(_ blob: Data) throws -> (id: Int, body: Data) {
+    let f = try Thrift.loads(blob)
+    var body = bytes(f[2])
+    if (f[3] as? Bool) == true, !body.isEmpty, let inflated = zlibInflate(body) { body = inflated }
+    return (int(f[1]) ?? -1, body)
+}
+
+private func bytes(_ v: Any??) -> Data {
+    switch v ?? nil {
+    case let d as Data: return d
+    case let s as String: return Data(s.utf8)
+    default: return Data()
+    }
+}
+private func text(_ v: Any??) -> String {
+    switch v ?? nil {
+    case let s as String: return s
+    case let d as Data: return String(decoding: d, as: UTF8.self)
+    default: return ""
+    }
+}
+private func int(_ v: Any??) -> Int? {
+    switch v ?? nil {
+    case let i as Int64: return Int(i)
+    case let i as Int: return i
+    default: return nil
+    }
+}
+private func strct(_ v: Any??) -> [Int: Any?] { (v ?? nil) as? [Int: Any?] ?? [:] }
+private func nowMs() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+
+/// zlib (RFC 1950): skip the 2-byte header, inflate the raw deflate stream.
+private func zlibInflate(_ data: Data) -> Data? {
+    guard data.count > 2 else { return nil }
+    let src = [UInt8](data.dropFirst(2))
+    var cap = max(src.count * 8, 4096)
+    while cap <= 64 << 20 {
+        var dst = [UInt8](repeating: 0, count: cap)
+        let n = compression_decode_buffer(&dst, cap, src, src.count, nil, COMPRESSION_ZLIB)
+        if n == 0 { return nil }
+        if n < cap { return Data(dst[0..<n]) }
+        cap *= 4
+    }
+    return nil
+}
+
+/// A real answer the glasses accepted, with our strings spliced in; the glasses speak it themselves.
+private let VARM_TEMPLATE = "HBwVACUAKAAAHBggaGV5IG1ldGEgd2hhdCdzIHRoZSB3ZWF0aGVyIGxpa2UVJCJFEDwSEgASMXIAGRwsGEFJdCdzIHN1bm55LCB3aXRoIGEgaGlnaCBvZiA3OSBhbmQgYSBsb3cgb2YgNTcgZGVncmVlcyBGYWhyZW5oZWl0LjhBSXQncyBzdW5ueSwgd2l0aCBhIGhpZ2ggb2YgNzkgYW5kIGEgbG93IG9mIDU3IGRlZ3JlZXMgRmFocmVuaGVpdC4ZDBkMAAAsGAhnZW5fY2hhdCgGc2VhcmNoLDgHd2VhdGhlchgHZmFjdHVhbEgHVU5LTk9XThgOSU46R0VUX1dFQVRIRVIRESc/78iUIAAAABdAAAAAAAAAABIhFz/v1DGAAAAAEhgHZHluYW1pYxIRGAZub25fbW0REZgPaGlnaC1jb25maWRlbmNlIhISABwYC1dlYXRoZXIgQVBJESgAAAAAODEwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMF8wMDAwMDAwMDAwMDAwMDAwISgkMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAwIhIcKQgSGAAVABkIABgIZW5fVVMuNTgRFfKhwAEYB1dFQVRIRVIVAiWqQigOSU46R0VUX1dFQVRIRVIyJQIYKWxsYW1hNHYtMTdiLXdlYXJsbGFtYV9tM190aGlua2VyX2ZvbGxvd3VwHBIYABIAHAAA"
+
+func varm(interactionId: String, transcript: String, text answerText: String) throws -> Data {
+    let raw = Data(base64Encoded: VARM_TEMPLATE)!
+    let old = try Thrift.loads(raw)
+    let server = strct(old[1])
+    var mapping: [String: Data] = [:]
+    mapping[text(old[8])] = Data(interactionId.utf8)
+    let heard = text(strct(server[2])[1])
+    if !heard.isEmpty { mapping[heard] = Data((transcript.isEmpty ? answerText : transcript).utf8) }
+    let first = ((server[3] ?? nil) as? [Any?])?.first ?? nil
+    let answer = text(strct(strct(first)[2])[1])
+    if !answer.isEmpty { mapping[answer] = Data(answerText.utf8) }
+    var out = try Thrift.replaceStrings(raw, mapping: mapping)
+    // No audio follows: streamingBackTts (6) and isUsingPartialResponseStreaming (14) go false.
+    for field in [6, 14] { out = try Thrift.setBool(out, fid: field, value: false) }
+    return out
+}

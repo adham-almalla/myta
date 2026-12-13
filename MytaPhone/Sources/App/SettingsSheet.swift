@@ -190,30 +190,27 @@ struct SettingsSheet: View {
 
     var body: some View {
         NavigationStack {
-            Group {
-                if !model.loaded {
-                    VStack(spacing: 14) {
-                        if !model.failed { ProgressView() }
-                        Text(model.status)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(30)
-                } else {
-                    Form {
-                        ForEach(groups, id: \.0) { group, items in
-                            Section(group) {
-                                ForEach(items) { item in
-                                    SettingRow(item: item, model: model)
-                                }
+            Form {
+                GrokBotSection(model: model)
+                if model.loaded {
+                    ForEach(groups, id: \.0) { group, items in
+                        Section(group) {
+                            ForEach(items) { item in
+                                SettingRow(item: item, model: model)
                             }
                         }
                     }
-                    .searchable(text: $search, prompt: "Search")
+                } else {
+                    Section {
+                        HStack(spacing: 10) {
+                            if !model.failed { ProgressView() }
+                            Text(model.status).foregroundStyle(.secondary)
+                        }
+                    }
                 }
             }
-            .navigationTitle("Glasses settings")
+            .searchable(text: $search, prompt: "Search")
+            .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -299,5 +296,63 @@ struct SettingRow: View {
 
     private func clean(_ v: Double) -> String {
         v == v.rounded() ? String(Int(v)) : String(format: "%.1f", v)
+    }
+}
+
+/// Grok Bot: sign in, pick a bot, pick the button that sends to it.
+struct GrokBotSection: View {
+    @ObservedObject var model: GlassesSettingsModel
+    @ObservedObject private var grok = GrokBot.shared
+    @AppStorage("grokButton") private var button = "touchpad"
+
+    private var hasActionButton: Bool {
+        model.items.contains { $0.key == "assignable_action_button_short_press_mapping" }
+    }
+
+    var body: some View {
+        Section("Grok Bot") {
+            if !grok.signedIn {
+                Button {
+                    grok.signIn()
+                } label: {
+                    HStack {
+                        Text("Sign in")
+                        Spacer()
+                        if grok.busy { ProgressView() }
+                    }
+                }
+            } else {
+                Picker("Bot", selection: Binding(
+                    get: { grok.botId },
+                    set: { id in if let b = grok.bots.first(where: { $0.id == id }) { grok.choose(b); applyButton() } }
+                )) {
+                    if grok.botId.isEmpty { Text("Choose").tag("") }
+                    if !grok.botId.isEmpty, !grok.bots.contains(where: { $0.id == grok.botId }) {
+                        Text(grok.botName).tag(grok.botId)
+                    }
+                    ForEach(grok.bots) { Text($0.name).tag($0.id) }
+                }
+                Picker("Button", selection: Binding(get: { button }, set: { button = $0; applyButton() })) {
+                    Text("Touchpad hold").tag("touchpad")
+                    if hasActionButton {
+                        Text("Action button").tag("press")
+                        Text("Action button hold").tag("hold")
+                    }
+                }
+                Button("Sign out", role: .destructive) { grok.signOut() }
+            }
+            if !grok.problem.isEmpty {
+                Text(grok.problem).font(.caption).foregroundStyle(.red)
+            }
+        }
+        .task(id: grok.signedIn) { if grok.signedIn && grok.bots.isEmpty { await grok.loadBots() } }
+    }
+
+    /// The chosen button opens the assistant, which now goes to Grok Bot; "Hey Meta" goes off.
+    private func applyButton() {
+        guard model.loaded, grok.enabled else { return }
+        model.set("wakeword_enabled", value: "false")
+        if button == "press" { model.set("assignable_action_button_short_press_mapping", value: "2") }
+        if button == "hold" { model.set("assignable_action_button_long_press_mapping", value: "2") }
     }
 }

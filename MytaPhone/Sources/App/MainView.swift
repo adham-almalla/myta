@@ -62,7 +62,7 @@ struct MainView: View {
         .preferredColorScheme(.dark)
         .onAppear { model.quietCheck() }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { model.quietCheck() } else if phase == .background { model.cancelQuietCheck() }
+            if phase == .active { model.quietCheck() } else if phase == .background { model.enterBackground() }
         }
         .onChange(of: showSettings) { _, open in if open { model.cancelQuietCheck() } }
         .sheet(isPresented: $showSettings) {

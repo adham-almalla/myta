@@ -305,6 +305,7 @@ struct GrokBotSection: View {
     @ObservedObject private var grok = GrokBot.shared
     @ObservedObject private var hearing = PhoneHearing.shared
     @AppStorage("grokButton") private var button = "touchpad"
+    @State private var confirmDisconnect = false
 
     private var hasActionButton: Bool {
         model.items.contains { $0.key == "assignable_action_button_short_press_mapping" }
@@ -353,7 +354,11 @@ struct GrokBotSection: View {
                 if hearing.mode == .phone, !hearing.problem.isEmpty, hearing.progress == nil {
                     Button("Retry download") { hearing.prepare() }
                 }
-                Button("Disconnect", role: .destructive) { grok.signOut() }
+                Button("Disconnect", role: .destructive) { confirmDisconnect = true }
+                    .confirmationDialog("Disconnect your AI bot?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
+                        Button("Disconnect", role: .destructive) { grok.signOut() }
+                        Button("Cancel", role: .cancel) {}
+                    }
             }
             if !grok.problem.isEmpty {
                 Text(grok.problem).font(.myta(12)).foregroundStyle(.red)
@@ -361,6 +366,7 @@ struct GrokBotSection: View {
         }
         .task(id: grok.signedIn) { if grok.signedIn && grok.bots.isEmpty { await grok.loadBots() } }
         .onChange(of: model.loaded) { _, loaded in if loaded { applyButton() } }
+        .onChange(of: grok.enabled) { _, on in if on { applyButton() } }
     }
 
     /// The chosen button opens the assistant, which goes to the AI bot; "Hey Meta" goes off. Written whenever the

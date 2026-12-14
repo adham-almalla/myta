@@ -75,9 +75,9 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
                 try await Task.sleep(nanoseconds: 30_000_000)
             }
             try await announceSession(mux, m0)
-            log("Assistant registered (protocol \(l.lock.withLock { l.proto }))")
+            log("Ready")
         } catch {
-            log("Assistant registration failed: \(error)")
+            log("Couldn't set up the button: \(error)")
         }
     }
 
@@ -149,6 +149,7 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
             if int(fields[2]) == 2 { return } // Live AI: not ours
             // The glasses wait for this before they hand over the words.
             if !id.isEmpty, l.lock.withLock({ l.confirmed.insert(id).inserted }) {
+                log("Listening")
                 try await l.mux.send(m0, payload: netEvent(EV_START_OF_USER_SPEECH, ThriftWriter().str(1, id).done()), messageType: MT_NET_EVENT)
             }
         case EV_SESSION_STATE_UPDATE:

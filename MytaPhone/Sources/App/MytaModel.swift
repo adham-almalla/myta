@@ -298,7 +298,7 @@ final class MytaModel: ObservableObject {
         if let live { return live }
         let receiver = AirshipReceiver(spool: spoolDir)
         // The assistant button: what you say goes to Grok Bot, and the glasses say "Sent".
-        let assistant = ButtonAssistant { words in await GrokBot.send(words) }
+        let assistant = ButtonAssistant(log: assistantLog, onWords: sendToBot)
         let hosts = RealSessionHostFactory(
             transports: IOSTransportFactory(store: store),
             responders: [SVC_AIRSHIP: receiver, SVC_RLDRIVE: RlDriveResponder(), SVC_ASSISTANT: assistant]
@@ -323,6 +323,7 @@ final class MytaModel: ObservableObject {
         var wasReady = false
         for await st in conn.stateStream() {
             let ready = st.link == .ready
+            if ready, !wasReady, !GrokBot.shared.enabled { assistantLog("No AI bot chosen") }
             if ready, !wasReady, GrokBot.shared.enabled {
                 if PhoneHearing.shared.mode == .phone {
                     assistant.setTranscriber(hearOnPhone)
@@ -410,6 +411,15 @@ final class MytaModel: ObservableObject {
     }
 
     func checkBattery() { quietCheck() }
+
+    /// Settings held its own link to the glasses; once it lets go, connect again so the button works.
+    func settingsClosed() {
+        Task { @MainActor in
+            for _ in 0..<20 where settingsOpen { try? await Task.sleep(nanoseconds: 100_000_000) }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            self.quietCheck()
+        }
+    }
 
     func importAll() {
         guard activeTask == nil else { return }

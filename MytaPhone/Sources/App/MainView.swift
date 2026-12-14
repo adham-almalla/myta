@@ -64,7 +64,9 @@ struct MainView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { model.quietCheck() } else if phase == .background { model.enterBackground() }
         }
-        .onChange(of: showSettings) { _, open in if open { model.cancelQuietCheck() } }
+        .onChange(of: showSettings) { _, open in
+            if open { model.cancelQuietCheck() } else { model.settingsClosed() }
+        }
         .sheet(isPresented: $showSettings) {
             SettingsSheet(store: model.store, busy: $model.settingsOpen)
         }

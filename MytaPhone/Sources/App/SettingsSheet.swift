@@ -323,6 +323,7 @@ struct GrokBotSection: View {
     @ObservedObject var model: GlassesSettingsModel
     @ObservedObject private var grok = GrokBot.shared
     @ObservedObject private var hearing = PhoneHearing.shared
+    @ObservedObject private var status = AssistantStatus.shared
     @AppStorage("grokButton") private var button = "touchpad"
     @State private var confirmDisconnect = false
 
@@ -372,6 +373,11 @@ struct GrokBotSection: View {
                 }
                 if hearing.mode == .phone, !hearing.problem.isEmpty, hearing.progress == nil {
                     Button("Retry download") { hearing.prepare() }
+                }
+                if !status.line.isEmpty, let at = status.at {
+                    LabeledContent("Button status") {
+                        Text("\(status.line) · \(at.formatted(date: .omitted, time: .shortened))")
+                    }
                 }
                 Button("Disconnect", role: .destructive) { confirmDisconnect = true }
                     .confirmationDialog("Disconnect your AI bot?", isPresented: $confirmDisconnect, titleVisibility: .visible) {

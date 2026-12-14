@@ -3,14 +3,14 @@ import SwiftUI
 
 struct SettingOptionItem: Hashable {
     let value: String
-    let label: String
+    var label: String
 }
 
 struct SettingRowItem: Identifiable {
     let key: String
-    let label: String
-    let note: String?
-    let group: String
+    var label: String
+    var note: String?
+    var group: String
     let pending: Bool
     let kept: Bool
     let type: String
@@ -110,10 +110,9 @@ final class GlassesSettingsModel: ObservableObject {
             }
 
         var result: [SettingRowItem] = []
-        var labels = Set<String>()
         for spec in shown {
             // A switch the glasses never read is noise; so is a second row with the same name.
-            if Self.doesNothing(spec.note) || !labels.insert(spec.label.lowercased()).inserted { continue }
+            if Self.doesNothing(spec.note) { continue }
             let info = settings.catalogue[spec.key]
             guard let value = state.pending[spec.key] ?? state.stored[spec.key] ?? info?.default else { continue }
             let pending = state.pending[spec.key] != nil
@@ -162,7 +161,18 @@ final class GlassesSettingsModel: ObservableObject {
                 continue
             }
         }
-        return result
+        // Only what matters on camera glasses without a display, in a sensible order, with short names.
+        let byKey = Dictionary(result.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
+        var picked: [SettingRowItem] = []
+        for pick in PICKED {
+            guard var item = byKey[pick.key] else { continue }
+            if picked.contains(where: { $0.label == pick.label }) { continue }
+            item.group = pick.group
+            item.label = pick.label
+            item.note = nil
+            picked.append(item)
+        }
+        return picked
     }
 
     private static func itKey(_ spec: SettingSpec) -> String { spec.key }
@@ -254,7 +264,7 @@ struct SettingRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.label)
                 if let note = plainSettingNote(item.note) {
-                    Text(note).font(.myta(12)).foregroundStyle(.secondary).lineLimit(2)
+                    Text(note).font(.myta(12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer(minLength: 8)
@@ -391,3 +401,38 @@ struct GrokBotSection: View {
         if let key, value(key) != "2" { model.set(key, value: "2") }
     }
 }
+
+/// The glasses settings worth showing. Everything else (display, neural band, Meta AI and cloud, calendar,
+/// partner apps, privacy toggles, switches the glasses never read) stays out. Same label twice = one row,
+/// the first one these glasses offer.
+let PICKED: [(key: String, group: String, label: String)] = [
+    ("assignable_action_button_short_press_mapping", "Buttons", "Action button press"),
+    ("assignable_action_button_long_press_mapping", "Buttons", "Action button hold"),
+    ("capture_button_short_long_press", "Buttons", "Capture button"),
+    ("tap_and_hold_mapping", "Buttons", "Touchpad hold"),
+    ("captouch_enabled", "Buttons", "Touchpad"),
+    ("sg_captouch_invert_swipe_direction_horizontal", "Buttons", "Reverse side swipes"),
+    ("sg_captouch_invert_swipe_direction_vertical", "Buttons", "Reverse up/down swipes"),
+    ("resolution_and_framerate", "Camera", "Video quality"),
+    ("video_duration_ms", "Camera", "Video length"),
+    ("eis_mode", "Camera", "Stabilization"),
+    ("capture_aspect_ratio", "Camera", "Orientation"),
+    ("media_auto_leveling_enabled", "Camera", "Auto level"),
+    ("quick_clips_photo_capture_enabled", "Camera", "Dynamic photo"),
+    ("media_occlusion_removal_enabled", "Camera", "Crop blocked shots"),
+    ("audio_playback_during_capture_enabled", "Camera", "Music while recording"),
+    ("music_concurrency_enabled", "Camera", "Music while recording"),
+    ("avc_enabled", "Sound", "Adaptive volume"),
+    ("leak_crusher_enabled", "Sound", "Discreet audio"),
+    ("leak_crusher_intensity", "Sound", "Discreet audio"),
+    ("audio_balance", "Sound", "Balance"),
+    ("mono_audio_enabled", "Sound", "Mono"),
+    ("spatial_media_enabled", "Sound", "Spatial audio"),
+    ("tts_speak_speed", "Sound", "Speech speed"),
+    ("auto_play_pause_on_don_doff", "Sound", "Pause music when taken off"),
+    ("user_setup_ica_toggle_enabled", "Sound", "Announce calls"),
+    ("voice_notification_enabled", "Sound", "Status announcements"),
+    ("device_custom_name", "Glasses", "Name"),
+    ("wear_detection_enabled", "Glasses", "Wear detection"),
+    ("notification_led_brightness", "Glasses", "Light brightness"),
+]

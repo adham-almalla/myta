@@ -92,6 +92,12 @@ final class GlassesSettingsModel: ObservableObject {
         settings?.write(key, value)
     }
 
+    static func doesNothing(_ note: String?) -> Bool {
+        guard let n = note?.lowercased() else { return false }
+        return n.contains("nothing on the glasses") || n.contains("stored and synced only")
+            || n.contains("stored on the glasses only") || n.contains("has no effect")
+    }
+
     private static func describe(settings: GlassesSettings, state: SettingsState) -> [SettingRowItem] {
         let product = state.product
         let shown = settings.specs.values
@@ -104,7 +110,10 @@ final class GlassesSettingsModel: ObservableObject {
             }
 
         var result: [SettingRowItem] = []
+        var labels = Set<String>()
         for spec in shown {
+            // A switch the glasses never read is noise; so is a second row with the same name.
+            if Self.doesNothing(spec.note) || !labels.insert(spec.label.lowercased()).inserted { continue }
             let info = settings.catalogue[spec.key]
             guard let value = state.pending[spec.key] ?? state.stored[spec.key] ?? info?.default else { continue }
             let pending = state.pending[spec.key] != nil

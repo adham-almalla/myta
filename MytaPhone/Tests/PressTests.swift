@@ -267,3 +267,69 @@ final class PressTests: XCTestCase {
         XCTAssertFalse(ButtonAssistant.isGlassesCommand(""))
     }
 }
+
+final class WakePhraseTests: XCTestCase {
+    override func tearDown() { ButtonAssistant.customPhrase.withLock { $0 = nil } }
+
+    func testOwnPhraseLeftOut() {
+        ButtonAssistant.customPhrase.withLock { $0 = "Hey Ltl" }
+        XCTAssertEqual(ButtonAssistant.withoutWakeWord("Hey Ltl, what's up"), "What's up")
+        XCTAssertEqual(ButtonAssistant.withoutWakeWord("hey little what's the weather"), "What's the weather")
+        XCTAssertEqual(ButtonAssistant.withoutWakeWord("Hi Lytle. Remind me at 5"), "Remind me at 5")
+        XCTAssertEqual(ButtonAssistant.withoutWakeWord("How little did we pay"), "How little did we pay")
+        XCTAssertEqual(ButtonAssistant.withoutWakeWord("Little by little"), "Little by little")
+        XCTAssertEqual(ButtonAssistant.withoutWakeWord("Hey littleton is far"), "Hey littleton is far")
+        XCTAssertTrue(ButtonAssistant.wakeWordOnly("Hey little."))
+        // Hey Meta still works beside it.
+        XCTAssertEqual(ButtonAssistant.withoutWakeWord("Hey Meta, what's up"), "What's up")
+    }
+
+    func testSpeechCut() {
+        var s = [Float](repeating: 0.001, count: 16000)
+        for i in 6000..<9000 { s[i] = sin(Float(i) * 0.3) * 0.3 }
+        let pcm = speechOf(s)!
+        XCTAssertLessThan(pcm.count, 16000 * 2)
+        XCTAssertGreaterThan(pcm.count, 3000 * 2)
+        XCTAssertNil(speechOf([Float](repeating: 0.001, count: 16000)))
+    }
+
+    private struct NullLink: PlaintextLink {
+        func send(_ plaintext: Data) async throws {}
+        func receive() async throws -> Data { try await Task.sleep(nanoseconds: 60_000_000_000); return Data() }
+    }
+
+    /// The glasses' answer to the phrase and its three recordings reaches the screen.
+    func testEnrolAnswer() async throws {
+        let a = ButtonAssistant(log: { _ in }, onWords: { _ in "Sent" })
+        let mux = DataXConnection(link: NullLink(), registry: ChannelRegistry())
+        a.attachForTesting(mux)
+        let answer = Task { await a.wakeEnroll("Hey Ltl", clips: [Data(count: 9000), Data(count: 9000), Data(count: 9000)]) }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        let body = ThriftWriter().bool(1, true).str(2, "").str(3, "hey ltl").str(4, "hey little").done()
+        let ev = netEvent(EV_WAKE_RESULT, body)
+        try await a.respond(message: DataXMessage(info: MessageInfo(flags: HeaderFlags(), length: ev.count, channelId: 1, serviceId: SVC_ASSISTANT, messageType: MT_NET_EVENT), payload: ev), connection: mux)
+        let r = await answer.value
+        XCTAssertEqual(r?.success, true)
+        XCTAssertEqual(r?.wakeword, "hey ltl")
+    }
+
+    /// A recording ends when the glasses end their stream after audio, not at the empty end that opens it.
+    func testRecordingEnds() async throws {
+        let a = ButtonAssistant(log: { _ in }, onWords: { _ in "Sent" })
+        let mux = DataXConnection(link: NullLink(), registry: ChannelRegistry())
+        a.attachForTesting(mux)
+        let started = Date()
+        let rec = Task { await a.wakeRecord(seconds: 3) }
+        func send(_ type: Int, _ p: Data) async throws {
+            try await a.respond(message: DataXMessage(info: MessageInfo(flags: HeaderFlags(), length: p.count, channelId: 1, serviceId: SVC_ASSISTANT, messageType: type), payload: p), connection: mux)
+        }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        try await send(MT_ENROLL_END, Data())
+        var chunk = Data()
+        for _ in 0..<20 { chunk += Data([0, 0, 0, 5, 0, 0, 0, 0, 0x48]) }
+        try await send(MT_ENROLL_DATA, chunk)
+        try await send(MT_ENROLL_END, Data())
+        _ = await rec.value
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2.5)
+    }
+}

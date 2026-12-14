@@ -357,6 +357,7 @@ final class MytaModel: ObservableObject {
                 assistant.setTranscriber(hearOnPhone)
                 assistant.setWarmUp { StayAwake.hold(25); PhoneHearing.warm() }
                 assistant.setBothVersions { UserDefaults.standard.bool(forKey: "sendBothVersions") }
+                assistant.setCustomPhrase(UserDefaults.standard.string(forKey: WakePhraseView.key))
                 assistantLog("Glasses connected, setting up the button")
                 StayAwake.glassesConnected()
                 conn.submit { mux in assistant.registerSoon(on: mux) }
@@ -447,6 +448,9 @@ final class MytaModel: ObservableObject {
         if !l.conn.running { l.conn.start() }
         return (l.conn, l.drive)
     }
+
+    /// The button's assistant, for Settings' wake phrase recording.
+    func buttonAssistant() -> ButtonAssistant { liveConnection().assistant }
 
     func checkBattery() { quietCheck() }
 

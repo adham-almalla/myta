@@ -159,7 +159,7 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
         let payload = message.payload
         let type = message.info.messageType
         // Net events (1010) and audio are logged by what they carry, not one line each.
-        if type != MT_STREAM_AUDIO, type != 0, type != MT_NET_EVENT { log("Glasses sent \(type)") }
+        if type != MT_STREAM_AUDIO, type != 0, type != MT_NET_EVENT, type != MT_ENROLL_DATA { log("Glasses sent \(type)") }
         switch message.info.messageType {
         case MT_INIT_MESSAGE_RESPONSE:
             var p = 0
@@ -188,6 +188,11 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
             l.lock.withLock { l.mic }?.hear(payload)
         case MT_STREAM_END:
             l.lock.withLock { l.mic }?.end()
+        case MT_ENROLL_DATA:
+            lock.withLock { take }?.hear(payload)
+        case MT_ENROLL_END:
+            // An empty one comes as the stream opens; only one after audio ends the recording.
+            if let t = lock.withLock({ take }), t.packetCount > 0 { t.end() }
         case MT_NET_EVENT, MT_START_INTERACTION, MT_SEGMENTED_HEADER, MT_SEGMENTED_BUFFER:
             try await inner(l, message.info.messageType, payload)
         default:
@@ -203,6 +208,12 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
         // 63, 307 and 323 come every second or so during a press and say nothing new.
         if ![63, 307, 323].contains(event.id) { log("Glasses event \(event.id)") }
         switch event.id {
+        case EV_WAKE_RESULT:
+            let result = WakePhraseResult(success: (fields[1] as? Bool) == true, error: text(fields[2]),
+                                          wakeword: text(fields[3]), transcript: text(fields[4]))
+            log(result.success ? "The glasses learned \"\(result.wakeword)\"" : "The glasses refused the phrase: \(result.error)")
+            let c: CheckedContinuation<WakePhraseResult?, Never>? = lock.withLock { defer { wakeAnswer = nil }; return wakeAnswer }
+            c?.resume(returning: result)
         case EV_SESSION_MODE_UPDATE_RESPONSE:
             let id = text(fields[1])
             if int(fields[2]) == 2 { return } // Live AI: not ours
@@ -239,7 +250,8 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
             // What the glasses understood it as: field 23, else the intent in 55 or in the understanding.
             let nlu = strct(fields[55]).isEmpty ? strct(strct(strct(fields[2])[2])[2]) : strct(fields[55])
             let intent = text(fields[23]).isEmpty ? text(nlu[1]) : text(fields[23])
-            log("Glasses heard \"\(words)\"" + (intent.isEmpty ? "" : " (\(intent))"))
+            let woken = text(strct(fields[59])[4]).trimmingCharacters(in: .whitespaces)
+            log("Glasses heard \"\(words)\"" + (intent.isEmpty ? "" : " (\(intent))") + (woken.isEmpty ? "" : ", woken by \"\(woken)\""))
             let command = Self.isGlassesCommand(intent) || Self.wakeWordOnly(words)
             if let m = l.lock.withLock({ l.mic }), !l.lock.withLock({ l.taken.contains("mic:" + m.interaction) }) {
                 // A press is under way: finishPress picks the words once the microphone closes.
@@ -403,11 +415,105 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
     }
     /// "Hey Meta, what's the weather" → "What's the weather": the wake word isn't part of the message.
     static func withoutWakeWord(_ words: String) -> String {
+        if let re = customPattern(), let m = re.firstMatch(in: words, range: NSRange(words.startIndex..., in: words)) {
+            let rest = (words as NSString).substring(from: m.range.upperBound)
+            return rest.prefix(1).uppercased() + rest.dropFirst()
+        }
         let r = NSRange(words.startIndex..., in: words)
         // Only with the greeting in front: "Meta stock fell" stays as it is.
         guard let m = wakeWord.firstMatch(in: words, range: r), m.range(at: 1).location != NSNotFound else { return words }
         let rest = (words as NSString).substring(from: m.range.upperBound)
         return rest.prefix(1).uppercased() + rest.dropFirst()
+    }
+
+    // MARK: - Your own wake phrase
+
+    /// The glasses' own custom wake phrase enrolment, as the Meta app runs it on the device: a session (390) that keeps
+    /// them from waking meanwhile, each recording asked for (394) and streamed back (6106 header, 6100 audio, 6101 end),
+    /// the phrase with three recordings (386), the glasses' answer (368), and the session closed (391).
+    private var take: MicAudio?
+    private var wakeAnswer: CheckedContinuation<WakePhraseResult?, Never>?
+
+    private func sendEvent(_ id: Int, _ body: Data) async -> Bool {
+        guard let l = lock.withLock({ link }), let m0 = l.lock.withLock({ l.m0 }) else { return false }
+        do { try await sendNetEvent(l, m0, netEvent(id, body), type: MT_NET_EVENT); return true }
+        catch { log("Wake phrase: event \(id) didn't go: \(error)"); return false }
+    }
+
+    /// Opens an enrolment for `phrase`; the id closes it again. Nil without the glasses.
+    public func wakeBegin(_ phrase: String) async -> String? {
+        let session = UUID().uuidString.lowercased()
+        return await sendEvent(390, ThriftWriter().str(1, session).str(2, phrase).done()) ? session : nil
+    }
+
+    /// One recording on the glasses' microphone, up to `seconds`, as 16 kHz 16-bit mono PCM cut to the voice.
+    /// Nil when nothing came or nothing was said.
+    public func wakeRecord(seconds: Double = 3) async -> Data? {
+        let t = MicAudio(interaction: "enrolment")
+        lock.withLock { take = t }
+        defer { lock.withLock { take = nil } }
+        let request = UUID().uuidString.lowercased()
+        guard await sendEvent(394, ThriftWriter().bool(1, true).str(2, request).done()) else { return nil }
+        let until = Date().addingTimeInterval(seconds)
+        while !t.isEnded, Date() < until { try? await Task.sleep(nanoseconds: 50_000_000) }
+        _ = await sendEvent(394, ThriftWriter().bool(1, false).str(2, request).done())
+        let end = Date().addingTimeInterval(2)
+        while !t.isEnded, Date() < end { try? await Task.sleep(nanoseconds: 50_000_000) }
+        let samples = t.samples()
+        log("Wake phrase: recorded \(String(format: "%.1f", Double(samples.count) / 16000)) s in \(t.packetCount) packets")
+        return speechOf(samples)
+    }
+
+    /// The phrase and its recordings; the glasses' answer, or nil after three minutes.
+    public func wakeEnroll(_ phrase: String, clips: [Data]) async -> WakePhraseResult? {
+        let id = UUID().uuidString.lowercased()
+        return await withCheckedContinuation { (c: CheckedContinuation<WakePhraseResult?, Never>) in
+            lock.withLock { wakeAnswer?.resume(returning: nil); wakeAnswer = c }
+            Task {
+                guard await sendEvent(386, ThriftWriter().str(1, phrase).listOfBinaries(2, clips).str(3, id).done()) else {
+                    let w: CheckedContinuation<WakePhraseResult?, Never>? = lock.withLock { defer { wakeAnswer = nil }; return wakeAnswer }
+                    w?.resume(returning: nil)
+                    return
+                }
+                log("Wake phrase: sent \"\(phrase)\" with \(clips.count) recordings")
+                // The Meta app waits a minute; some glasses take longer.
+                try? await Task.sleep(nanoseconds: 180_000_000_000)
+                let w: CheckedContinuation<WakePhraseResult?, Never>? = lock.withLock { defer { wakeAnswer = nil }; return wakeAnswer }
+                w?.resume(returning: nil)
+            }
+        }
+    }
+
+    /// Closes the enrolment, so the glasses wake on their phrases again.
+    @discardableResult
+    public func wakeEnd(_ session: String) async -> Bool {
+        await sendEvent(391, ThriftWriter().str(1, session).i32(2, 0).done())
+    }
+
+    /// Deletes the enrolled phrase, as the Meta app does: an empty utterance under a new id.
+    public func wakeClear() async -> Bool {
+        await sendEvent(365, ThriftWriter().i32(1, 0).i32(2, 1).str(3, "").str(4, Data()).str(5, UUID().uuidString.lowercased()).done())
+    }
+
+    /// The phrase enrolled on the glasses, heard like "Hey Meta": left out of the message.
+    public func setCustomPhrase(_ phrase: String?) { Self.customPhrase.withLock { $0 = phrase?.trimmingCharacters(in: .whitespaces) } }
+    static let customPhrase = NSLockedValue<String?>(nil)
+
+    /// The enrolled phrase as speech models write it: "Hey Ltl" also matches "hey little", "hi lytle".
+    /// A greeting is any common one; other words keep their consonants, with any vowels between.
+    static func customPattern() -> NSRegularExpression? {
+        guard let phrase = customPhrase.withLock({ $0 }), !phrase.isEmpty else { return nil }
+        let greetings: Set<String> = ["hey", "hi", "hay", "hei", "ey", "ok", "okay", "yo", "hello"]
+        let vowels = Set("aeiouy")
+        let words = phrase.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+        guard !words.isEmpty else { return nil }
+        let parts = words.map { w -> String in
+            if greetings.contains(w) { return "(?:hey|hi|hay|hei|ey|ok|okay|yo|hello)" }
+            let skeleton = w.filter { !vowels.contains($0) }
+            if skeleton.isEmpty { return NSRegularExpression.escapedPattern(for: w) }
+            return "[aeiouy]*" + skeleton.map { NSRegularExpression.escapedPattern(for: String($0)) + "+[aeiouy]*" }.joined()
+        }
+        return try? NSRegularExpression(pattern: "^\\s*" + parts.joined(separator: "[\\s,.!?-]+") + "\\b[\\s,.!?]*", options: [.caseInsensitive])
     }
 
     /// This press didn't carry the message on after all (the glasses handled it): send the waiting message as it is.
@@ -513,7 +619,8 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
     /// Over 1 KB, to glasses of assistant protocol 1 or later, as a segmented message.
     private func sendNetEvent(_ l: Link, _ m0: Int, _ event: Data, type: Int) async throws {
         let proto = l.lock.withLock { l.proto }
-        if event.count <= 1024 || proto == 0 { return try await l.mux.send(m0, payload: event, messageType: type) }
+        // Whole when the glasses take no pieces, unless it can't fit one message (a wake phrase's recordings).
+        if event.count <= 1024 || (proto == 0 && event.count <= 16_000) { return try await l.mux.send(m0, payload: event, messageType: type) }
         let id = Data(UUID().uuidString.lowercased().utf8)
         try await l.mux.send(m0, payload: Wire.fieldVarint(1, Int64(MT_NET_EVENT)) + Wire.fieldVarint(2, Int64(event.count)) + Wire.fieldBytes(3, id),
                              messageType: MT_SEGMENTED_HEADER)
@@ -559,6 +666,9 @@ let EV_FINAL_TRANSCRIPTION = 52
 let EV_VOICE_ACTION_RESPONSE = 53
 let EV_ACTION_FULFILLMENT_REQUEST = 55
 let EV_FULFILLMENT_REQUEST = 57
+let EV_WAKE_RESULT = 368
+let MT_ENROLL_DATA = 6100
+let MT_ENROLL_END = 6101
 let EV_MWA_VOICE_INTERACTION_CLOSE_REQUEST = 59
 let EV_MWA_VOICE_INTERACTION_COMPLETE = 60
 let EV_ACTION_FULFILLMENT_RESPONSE = 67
@@ -641,5 +751,42 @@ func varm(interactionId: String, transcript: String, text answerText: String) th
     var out = try Thrift.replaceStrings(raw, mapping: mapping)
     // No audio follows: streamingBackTts (6) and isUsingPartialResponseStreaming (14) go false.
     for field in [6, 14] { out = try Thrift.setBool(out, fid: field, value: false) }
+    return out
+}
+
+public struct WakePhraseResult: Sendable, Equatable {
+    public let success: Bool
+    public let error: String
+    public let wakeword: String
+    public let transcript: String
+}
+
+public final class NSLockedValue<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: T
+    public init(_ value: T) { self.value = value }
+    public func withLock<R>(_ f: (inout T) -> R) -> R { lock.withLock { f(&value) } }
+}
+
+/// 16 kHz samples cut to where the voice is, with a little room each side, as 16-bit PCM; nil when it never rises.
+func speechOf(_ samples: [Float]) -> Data? {
+    let frame = 160 // 10 ms
+    let frames = samples.count / frame
+    guard frames > 0 else { return nil }
+    let levels: [Float] = (0..<frames).map { f in
+        var sum: Float = 0
+        for k in 0..<frame { let v = samples[f * frame + k] * 32768; sum += v * v }
+        return (sum / Float(frame)).squareRoot()
+    }
+    // The quiet tenth is the room; the voice stands well above it.
+    let floor = levels.sorted()[frames / 10]
+    let loud = max(floor * 4, 300)
+    guard let first = levels.firstIndex(where: { $0 > loud }), let last = levels.lastIndex(where: { $0 > loud }) else { return nil }
+    let from = max(0, first - 15) * frame, to = min(frames, last + 25) * frame
+    var out = Data(capacity: (to - from) * 2)
+    for v in samples[from..<to] {
+        let i = Int16(max(-32768, min(32767, (v * 32768).rounded())))
+        withUnsafeBytes(of: i.littleEndian) { out.append(contentsOf: $0) }
+    }
     return out
 }

@@ -54,6 +54,11 @@ final class GlassesSettingsModel: ObservableObject {
                         UserDefaults.standard.set(true, forKey: "heyMetaRestored")
                         _ = gs.write("wakeword_enabled", "true")
                     }
+                    // With your own wake phrase on the glasses, newer firmware wakes on it only with Muse switched on.
+                    let phrase = !(UserDefaults.standard.string(forKey: WakePhraseView.key) ?? "").isEmpty
+                    if phrase, st.stored["hatch_enabled"].map(asBool) != true, st.pending["hatch_enabled"] == nil, !st.kept.contains("hatch_enabled") {
+                        _ = gs.writeQuietly("hatch_enabled", "true")
+                    }
                     self.items = Self.describe(settings: gs, state: st)
                     self.loaded = true
                     self.status = st.problem
@@ -321,6 +326,7 @@ struct GrokBotSection: View {
     @AppStorage(StayAwake.settingKey) private var alwaysReady = true
     @AppStorage("sendBothVersions") private var bothVersions = false
     @AppStorage(PhoneCalls.settingKey) private var contactsOn = false
+    @AppStorage(WakePhraseView.key) private var wakePhrase = ""
     @State private var contactsRefused = false
     @State private var confirmDisconnect = false
 
@@ -368,6 +374,11 @@ struct GrokBotSection: View {
                 Toggle(isOn: Binding(get: { alwaysReady }, set: { alwaysReady = $0; StayAwake.settingChanged() })) {
                     Text("Always ready")
                     Text("Keeps Myta awake for the button. Uses a bit more battery.")
+                }
+                NavigationLink {
+                    WakePhraseView(model: model)
+                } label: {
+                    LabeledContent("Wake phrase", value: wakePhrase.isEmpty ? "Off" : wakePhrase)
                 }
                 Toggle(isOn: Binding(get: { contactsOn }, set: { on in
                     if !on { contactsOn = false; PhoneCalls.shared.turnOff(); return }

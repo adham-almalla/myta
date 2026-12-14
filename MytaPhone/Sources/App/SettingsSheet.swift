@@ -169,7 +169,7 @@ final class GlassesSettingsModel: ObservableObject {
             if picked.contains(where: { $0.label == pick.label }) { continue }
             item.group = pick.group
             item.label = pick.label
-            item.note = nil
+            item.note = pick.note
             picked.append(item)
         }
         return picked
@@ -405,34 +405,34 @@ struct GrokBotSection: View {
 /// The glasses settings worth showing. Everything else (display, neural band, Meta AI and cloud, calendar,
 /// partner apps, privacy toggles, switches the glasses never read) stays out. Same label twice = one row,
 /// the first one these glasses offer.
-let PICKED: [(key: String, group: String, label: String)] = [
-    ("assignable_action_button_short_press_mapping", "Buttons", "Action button press"),
-    ("assignable_action_button_long_press_mapping", "Buttons", "Action button hold"),
-    ("capture_button_short_long_press", "Buttons", "Capture button"),
-    ("tap_and_hold_mapping", "Buttons", "Touchpad hold"),
-    ("captouch_enabled", "Buttons", "Touchpad"),
-    ("sg_captouch_invert_swipe_direction_horizontal", "Buttons", "Reverse side swipes"),
-    ("sg_captouch_invert_swipe_direction_vertical", "Buttons", "Reverse up/down swipes"),
-    ("resolution_and_framerate", "Camera", "Video quality"),
-    ("video_duration_ms", "Camera", "Video length"),
-    ("eis_mode", "Camera", "Stabilization"),
-    ("capture_aspect_ratio", "Camera", "Orientation"),
-    ("media_auto_leveling_enabled", "Camera", "Auto level"),
-    ("quick_clips_photo_capture_enabled", "Camera", "Dynamic photo"),
-    ("media_occlusion_removal_enabled", "Camera", "Crop blocked shots"),
-    ("audio_playback_during_capture_enabled", "Camera", "Music while recording"),
-    ("music_concurrency_enabled", "Camera", "Music while recording"),
-    ("avc_enabled", "Sound", "Adaptive volume"),
-    ("leak_crusher_enabled", "Sound", "Discreet audio"),
-    ("leak_crusher_intensity", "Sound", "Discreet audio"),
-    ("audio_balance", "Sound", "Balance"),
-    ("mono_audio_enabled", "Sound", "Mono"),
-    ("spatial_media_enabled", "Sound", "Spatial audio"),
-    ("tts_speak_speed", "Sound", "Speech speed"),
-    ("auto_play_pause_on_don_doff", "Sound", "Pause music when taken off"),
-    ("user_setup_ica_toggle_enabled", "Sound", "Announce calls"),
-    ("voice_notification_enabled", "Sound", "Status announcements"),
-    ("device_custom_name", "Glasses", "Name"),
-    ("wear_detection_enabled", "Glasses", "Wear detection"),
-    ("notification_led_brightness", "Glasses", "Light brightness"),
+let PICKED: [(key: String, group: String, label: String, note: String)] = [
+    ("assignable_action_button_short_press_mapping", "Buttons", "Action button press", "What one press of the action button does."),
+    ("assignable_action_button_long_press_mapping", "Buttons", "Action button hold", "What holding the action button does."),
+    ("capture_button_short_long_press", "Buttons", "Capture button", "Which takes a photo and which records video: a press or a hold."),
+    ("tap_and_hold_mapping", "Buttons", "Touchpad hold", "What touching and holding the side of the glasses does."),
+    ("captouch_enabled", "Buttons", "Touchpad", "Turn off to stop accidental touches. Comes back when you fold the glasses."),
+    ("sg_captouch_invert_swipe_direction_horizontal", "Buttons", "Reverse side swipes", "Flips forward and back swipes, like volume."),
+    ("sg_captouch_invert_swipe_direction_vertical", "Buttons", "Reverse up/down swipes", "Flips up and down swipes."),
+    ("resolution_and_framerate", "Camera", "Video quality", "Higher uses more battery and storage."),
+    ("video_duration_ms", "Camera", "Video length", "Longest a video records before it stops."),
+    ("eis_mode", "Camera", "Stabilization", "Smooths out shaky video."),
+    ("capture_aspect_ratio", "Camera", "Orientation", "Portrait or landscape photos and videos."),
+    ("media_auto_leveling_enabled", "Camera", "Auto level", "Straightens tilted photos and videos."),
+    ("quick_clips_photo_capture_enabled", "Camera", "Dynamic photo", "Takes a few frames per photo so you can pick the best."),
+    ("media_occlusion_removal_enabled", "Camera", "Crop blocked shots", "Crops out hair or a hat when it blocks the camera."),
+    ("audio_playback_during_capture_enabled", "Camera", "Music while recording", "Keep your music playing while recording. It may end up in the video."),
+    ("music_concurrency_enabled", "Camera", "Music while recording", "Keep your music playing while recording. It may end up in the video."),
+    ("avc_enabled", "Sound", "Adaptive volume", "Turns volume up in loud places and down in quiet ones."),
+    ("leak_crusher_enabled", "Sound", "Discreet audio", "Makes sound harder for people nearby to hear."),
+    ("leak_crusher_intensity", "Sound", "Discreet audio", "Makes sound harder for people nearby to hear."),
+    ("audio_balance", "Sound", "Balance", "Left and right speaker balance."),
+    ("mono_audio_enabled", "Sound", "Mono", "Same sound from both speakers."),
+    ("spatial_media_enabled", "Sound", "Spatial audio", "Music and videos sound like they come from around you."),
+    ("tts_speak_speed", "Sound", "Speech speed", "How fast the glasses talk."),
+    ("auto_play_pause_on_don_doff", "Sound", "Pause music when taken off", "Pauses when you take the glasses off, resumes when you put them on."),
+    ("user_setup_ica_toggle_enabled", "Sound", "Announce calls", "Say who's calling."),
+    ("voice_notification_enabled", "Sound", "Status announcements", "Spoken alerts like low battery."),
+    ("device_custom_name", "Glasses", "Name", "Shown when your phone connects."),
+    ("wear_detection_enabled", "Glasses", "Wear detection", "Pauses things when the glasses come off."),
+    ("notification_led_brightness", "Glasses", "Light brightness", "How bright the light on the frame is."),
 ]

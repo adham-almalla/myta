@@ -24,18 +24,18 @@ struct WelcomeView: View {
                 .frame(width: 200)
 
             Text("Welcome to Myta")
-                .font(.system(size: 26, weight: .bold))
+                .font(.myta(26, .bold))
                 .foregroundStyle(.white)
 
             if model.phase == .working {
                 VStack(spacing: 10) {
                     ProgressView()
                     Text(model.message)
-                        .font(.system(size: 15, weight: .medium))
+                        .font(.myta(15, .medium))
                         .foregroundStyle(.white)
                     if !model.detail.isEmpty {
                         Text(model.detail)
-                            .font(.system(size: 13))
+                            .font(.myta(13))
                             .foregroundStyle(.white.opacity(0.6))
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 32)
@@ -51,7 +51,7 @@ struct WelcomeView: View {
 
             if model.phase == .failed, !model.detail.isEmpty {
                 Text(model.detail)
-                    .font(.system(size: 13))
+                    .font(.myta(13))
                     .foregroundStyle(Color.notDoneRed)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 32)
@@ -80,10 +80,10 @@ struct WelcomeView: View {
         Button(action: action) {
             HStack(spacing: 14) {
                 Image(systemName: icon)
-                    .font(.system(size: 20))
+                    .font(.myta(20))
                     .frame(width: 30)
                     .foregroundStyle(.white)
-                Text(title).font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+                Text(title).font(.myta(17, .semibold)).foregroundStyle(.white)
                 Spacer()
                 Image(systemName: "chevron.right").foregroundStyle(.white.opacity(0.4))
             }

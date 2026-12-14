@@ -32,6 +32,9 @@ targets:
         buildPhase: resources
       - path: Resources/settings_ui.json
         buildPhase: resources
+      - path: Resources/Fonts
+        buildPhase: resources
+        type: folder
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.myta.ios
@@ -49,8 +52,13 @@ targets:
       properties:
         CFBundleDisplayName: Myta
         CFBundleShortVersionString: "1.0"
-        CFBundleVersion: "11"
+        CFBundleVersion: "12"
         UIBackgroundModes: [bluetooth-central]
+        UIAppFonts:
+          - Fonts/BricolageMyta-Regular.ttf
+          - Fonts/BricolageMyta-Medium.ttf
+          - Fonts/BricolageMyta-SemiBold.ttf
+          - Fonts/BricolageMyta-Bold.ttf
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         LSSupportsOpeningDocumentsInPlace: false

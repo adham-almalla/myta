@@ -18,12 +18,12 @@ struct MainView: View {
                 if model.busy {
                     VStack(spacing: 6) {
                         Text(model.message)
-                            .font(.system(size: 20, weight: .semibold))
+                            .font(.myta(20, .semibold))
                             .foregroundStyle(.white)
                         if !model.settingsOpen {
                             Button("Stop") { model.stop() }
                                 .buttonStyle(.plain)
-                                .font(.system(size: 13, weight: .medium))
+                                .font(.myta(13, .medium))
                                 .foregroundStyle(.white.opacity(0.55))
                         }
                     }
@@ -38,7 +38,7 @@ struct MainView: View {
                 ? model.detail
                 : [model.message, model.detail].filter { !$0.isEmpty }.joined(separator: " \u{00B7} ")
             Text(note.isEmpty ? " " : note)
-                .font(.system(size: 13))
+                .font(.myta(13))
                 .foregroundStyle(.white.opacity(0.55))
                 .multilineTextAlignment(.center)
                 .lineLimit(3)
@@ -49,7 +49,7 @@ struct MainView: View {
 
             Toggle("Delete from glasses after import", isOn: $model.deleteAfter)
                 .tint(Color.mytaAccent)
-                .font(.system(size: 13))
+                .font(.myta(13))
                 .foregroundStyle(.white.opacity(0.7))
                 .disabled(model.busy)
                 .padding(.horizontal, 40)
@@ -58,7 +58,7 @@ struct MainView: View {
             Spacer(minLength: 20)
             gallery
         }
-        .background(Color.black.ignoresSafeArea())
+        .background(Color.black.overlay(GrainOverlay(opacity: 0.12)).ignoresSafeArea())
         .preferredColorScheme(.dark)
         .onAppear { model.quietCheck() }
         .onChange(of: scenePhase) { _, phase in
@@ -96,7 +96,7 @@ struct MainView: View {
                         Text(battery).monospacedDigit()
                     }
                 }
-                .font(.system(size: 13, weight: .medium))
+                .font(.myta(13, .medium))
                 .padding(.horizontal, 11)
                 .frame(height: 32)
                 .background(.white.opacity(0.08), in: Capsule())
@@ -136,7 +136,7 @@ struct MainView: View {
 
     private func roundIcon(_ name: String) -> some View {
         Image(systemName: name)
-            .font(.system(size: 13, weight: .medium))
+            .font(.myta(13, .medium))
             .foregroundStyle(.white.opacity(0.85))
             .frame(width: 32, height: 32)
             .background(.white.opacity(0.08), in: Circle())
@@ -145,7 +145,7 @@ struct MainView: View {
     private var importButton: some View {
         Button { model.importAll() } label: {
             Text("Import")
-                .font(.system(size: 17, weight: .semibold))
+                .font(.myta(17, .semibold))
                 .frame(width: 160, height: 48)
         }
         .buttonStyle(.borderedProminent)
@@ -172,16 +172,15 @@ struct MainView: View {
                         .scaledToFit()
                         .frame(width: width)
                 } else {
-                    Circle()
-                        .fill(model.light.opacity(model.phase == .working && pulse ? 0.18 : 0.35))
-                        .frame(width: 170, height: 170)
-                        .blur(radius: 26)
+                    GrainGlow(palette: model.phase == .done ? GrainGlow.fresh : GrainGlow.ember,
+                              dim: model.phase == .working && pulse)
+                        .frame(width: 300, height: 250)
                     GlassesMark()
                         .frame(width: 190)
                 }
                 if model.phase == .done {
                     Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 30, weight: .semibold))
+                        .font(.myta(30, .semibold))
                         .foregroundStyle(.white, Color.doneGreen)
                         .offset(y: 78)
                         .transition(.scale.combined(with: .opacity))
@@ -214,10 +213,10 @@ struct MainView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Imported")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.myta(13, .semibold))
                     .foregroundStyle(.white.opacity(0.75))
                 Text("\(model.files.count)")
-                    .font(.system(size: 13))
+                    .font(.myta(13))
                     .foregroundStyle(.white.opacity(0.4))
                     .monospacedDigit()
                 Spacer()
@@ -225,10 +224,10 @@ struct MainView: View {
             if model.files.isEmpty {
                 VStack(spacing: 6) {
                     Image(systemName: "photo.on.rectangle.angled")
-                        .font(.system(size: 22))
+                        .font(.myta(22))
                         .foregroundStyle(.white.opacity(0.25))
                     Text("Your photos and videos show up here")
-                        .font(.system(size: 12))
+                        .font(.myta(12))
                         .foregroundStyle(.white.opacity(0.35))
                 }
                 .frame(maxWidth: .infinity, minHeight: 110)
@@ -265,7 +264,7 @@ struct Thumb: View {
             .clipped()
             if ["mp4", "mov"].contains(url.pathExtension.lowercased()) {
                 Image(systemName: "play.fill")
-                    .font(.system(size: 11))
+                    .font(.myta(11))
                     .foregroundStyle(.white)
                     .padding(6)
             }
@@ -295,7 +294,7 @@ struct MytaLogo: View {
         if let image = UIImage(named: "myta-logo-dark") {
             Image(uiImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
         } else {
-            Text("myta").font(.system(size: 22, weight: .bold)).foregroundStyle(.white)
+            Text("myta").font(.myta(22, .bold)).foregroundStyle(.white)
         }
     }
 }

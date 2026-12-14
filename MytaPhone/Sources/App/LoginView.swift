@@ -25,7 +25,7 @@ struct LoginSheet: View {
                     Button { showInfo = true } label: { Image(systemName: "info.circle") }
                         .popover(isPresented: $showInfo) {
                             Text("Passkeys don't work here. Use a password or an email code.")
-                                .font(.footnote)
+                                .font(.myta(13))
                                 .padding()
                                 .presentationCompactAdaptation(.popover)
                         }

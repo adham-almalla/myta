@@ -245,7 +245,7 @@ struct SettingRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.label)
                 if let note = plainSettingNote(item.note) {
-                    Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    Text(note).font(.myta(12)).foregroundStyle(.secondary).lineLimit(2)
                 }
             }
             Spacer(minLength: 8)
@@ -285,7 +285,7 @@ struct SettingRow: View {
                 .frame(width: 120)
                 Text(clean(slider) + (item.unit.isEmpty ? "" : " \(item.unit)"))
                     .monospacedDigit()
-                    .font(.caption)
+                    .font(.myta(12))
             }
             .onAppear { slider = item.numberValue ?? item.min }
             .onChange(of: item.numberValue) { _, v in slider = v ?? slider }
@@ -356,7 +356,7 @@ struct GrokBotSection: View {
                 Button("Disconnect", role: .destructive) { grok.signOut() }
             }
             if !grok.problem.isEmpty {
-                Text(grok.problem).font(.caption).foregroundStyle(.red)
+                Text(grok.problem).font(.myta(12)).foregroundStyle(.red)
             }
         }
         .task(id: grok.signedIn) { if grok.signedIn && grok.bots.isEmpty { await grok.loadBots() } }

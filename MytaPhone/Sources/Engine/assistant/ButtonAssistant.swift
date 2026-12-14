@@ -19,6 +19,9 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
     private var transcriber: (@Sendable ([Float]) async -> String?)?
 
     public func setTranscriber(_ t: (@Sendable ([Float]) async -> String?)?) { lock.withLock { transcriber = t } }
+    private var warmUp: (@Sendable () -> Void)?
+    /// Called as the microphone opens, so the transcriber can get ready while the user talks.
+    public func setWarmUp(_ w: (@Sendable () -> Void)?) { lock.withLock { warmUp = w } }
 
     public init(log: @escaping @Sendable (String) -> Void = { _ in }, onWords: @escaping @Sendable (String) async -> String) {
         self.onWords = onWords
@@ -138,6 +141,7 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
             guard let h = try? Wire.parse(payload) else { return }
             let mic = MicAudio(interaction: String(decoding: h.bytes(2), as: UTF8.self))
             log("Microphone open")
+            lock.withLock { warmUp }?()
             l.lock.withLock { l.mic = mic; l.glassesHeard = nil }
             if lock.withLock({ transcriber }) != nil { Task { await self.unanswered(l, mic) } }
         case MT_STREAM_AUDIO, 0:

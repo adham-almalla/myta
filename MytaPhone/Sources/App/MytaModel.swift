@@ -337,6 +337,7 @@ final class MytaModel: ObservableObject {
             if ready, !wasReady, GrokBot.shared.enabled {
                 if PhoneHearing.shared.mode == .phone {
                     assistant.setTranscriber(hearOnPhone)
+                    assistant.setWarmUp { PhoneHearing.warm() }
                 } else {
                     assistant.setTranscriber(nil)
                 }

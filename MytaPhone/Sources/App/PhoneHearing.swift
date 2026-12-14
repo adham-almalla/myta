@@ -1,6 +1,7 @@
 import CoreML
 import FluidAudio
 import Foundation
+import UIKit
 
 /// NVIDIA Parakeet Unified 0.6B (English, with punctuation), on the phone's Neural Engine through FluidAudio.
 @MainActor
@@ -22,7 +23,39 @@ final class PhoneHearing: ObservableObject {
 
     private init() {
         mode = Mode(rawValue: UserDefaults.standard.string(forKey: "hearingMode") ?? "") ?? .glasses
-        if mode == .phone { prepare() }
+        // Only load while Myta is open: the model is big, and holding it in the background gets Myta closed by
+        // iOS, which then can't answer the glasses. In the background it loads when a press starts.
+        if mode == .phone, UIApplication.shared.applicationState == .active { prepare() }
+        NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { if PhoneHearing.shared.mode == .phone { PhoneHearing.shared.prepare() } }
+        }
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { PhoneHearing.shared.unloadSoon() }
+        }
+    }
+
+    private var busy = 0
+    private var unloadTask: Task<Void, Never>?
+
+    /// A press started: get the model ready while the user is still talking.
+    nonisolated static func warm() {
+        Task { @MainActor in
+            shared.unloadTask?.cancel()
+            if shared.mode == .phone { shared.prepare() }
+        }
+    }
+
+    /// In the background, let the model go once it's idle.
+    func unloadSoon() {
+        unloadTask?.cancel()
+        unloadTask = Task {
+            try? await Task.sleep(nanoseconds: 20_000_000_000)
+            guard !Task.isCancelled, busy == 0, loading == nil,
+                  UIApplication.shared.applicationState == .background, let m = manager else { return }
+            manager = nil
+            ready = false
+            await m.cleanup()
+        }
     }
 
     /// Download (once) and load the model.
@@ -30,6 +63,7 @@ final class PhoneHearing: ObservableObject {
         guard manager == nil, loading == nil else { return }
         progress = 0
         problem = ""
+        let started = Date()
         loading = Task {
             defer { loading = nil; progress = nil }
             // The small int8 encoder first; some chips (A16) can't load it, and take the fp16 one instead.
@@ -43,6 +77,10 @@ final class PhoneHearing: ObservableObject {
                     if precision == .fp16 { UserDefaults.standard.set(true, forKey: "hearingFp16") }
                     manager = m
                     ready = true
+                    if UIApplication.shared.applicationState != .active {
+                        assistantLog("Phone model loaded in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+                        unloadSoon()
+                    }
                     return
                 } catch {
                     problem = "Couldn't load the model"
@@ -54,7 +92,9 @@ final class PhoneHearing: ObservableObject {
     /// The words in [samples] (16 kHz mono), or nil when the phone can't hear them.
     nonisolated static func transcribe(_ samples: [Float]) async -> String? {
         guard samples.count > 1600 else { assistantLog("Too little audio to hear"); return nil }
-        // Still loading (Myta was just woken by the glasses): wait for it rather than miss this note.
+        // Not loaded (Myta is in the background): load now and wait rather than miss this note.
+        await MainActor.run { shared.busy += 1; shared.unloadTask?.cancel(); if shared.mode == .phone { shared.prepare() } }
+        defer { Task { @MainActor in shared.busy -= 1; if UIApplication.shared.applicationState == .background { shared.unloadSoon() } } }
         if let pending = await MainActor.run(body: { shared.manager == nil ? shared.loading : nil }) {
             assistantLog("Waiting for the phone model to load")
             await pending.value

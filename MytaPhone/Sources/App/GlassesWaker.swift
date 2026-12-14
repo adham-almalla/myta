@@ -95,7 +95,12 @@ final class GlassesWaker: NSObject, CBCentralManagerDelegate {
 final class MytaAppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         GlassesWaker.registerRefresh()
-        _ = PhoneHearing.shared // starts loading the phone model now, before the first press
+        let woken = launchOptions?[.bluetoothCentrals] != nil
+        assistantLog(application.applicationState == .background ? (woken ? "Myta started in the background by Bluetooth" : "Myta started in the background") : "Myta opened")
+        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
+            assistantLog("Phone is low on memory")
+        }
+        _ = PhoneHearing.shared // loads the phone model now if Myta was opened
         let model = MytaModel.shared
         GlassesWaker.shared.onGlasses = { [weak model] in model?.glassesNearby() }
         GlassesWaker.shared.start()

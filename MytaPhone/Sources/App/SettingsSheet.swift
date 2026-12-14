@@ -360,13 +360,19 @@ struct GrokBotSection: View {
             }
         }
         .task(id: grok.signedIn) { if grok.signedIn && grok.bots.isEmpty { await grok.loadBots() } }
+        .onChange(of: model.loaded) { _, loaded in if loaded { applyButton() } }
     }
 
-    /// The chosen button opens the assistant, which now goes to Grok Bot; "Hey Meta" goes off.
+    /// The chosen button opens the assistant, which goes to the AI bot; "Hey Meta" goes off. Written whenever the
+    /// glasses' settings are read and differ, so a choice made before they loaded still lands.
     private func applyButton() {
         guard model.loaded, grok.enabled else { return }
-        model.set("wakeword_enabled", value: "false")
-        if button == "press" { model.set("assignable_action_button_short_press_mapping", value: "2") }
-        if button == "hold" { model.set("assignable_action_button_long_press_mapping", value: "2") }
+        func value(_ key: String) -> String? { model.items.first { $0.key == key }?.textValue ?? model.items.first { $0.key == key }?.on.map { $0 ? "true" : "false" } }
+        if model.items.first(where: { $0.key == "wakeword_enabled" })?.on != false {
+            model.set("wakeword_enabled", value: "false")
+        }
+        let key = button == "press" ? "assignable_action_button_short_press_mapping"
+            : button == "hold" ? "assignable_action_button_long_press_mapping" : nil
+        if let key, value(key) != "2" { model.set(key, value: "2") }
     }
 }

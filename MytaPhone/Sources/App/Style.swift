@@ -71,29 +71,32 @@ struct GrainGlow: View {
         TimelineView(.animation(minimumInterval: 1 / 30)) { context in
             let t = clock.tick(context.date, target: busy ? 2.6 : 0.35)
             GeometryReader { geo in
-                let w = geo.size.width, h = geo.size.height
-                ZStack {
+                // The colour lives in the middle half; the rest is room for the blur to fade out, so it never meets an edge.
+                let w = geo.size.width * 0.55, h = geo.size.height * 0.55
+                // No outline of its own: blobs of different sizes wander, stretch and turn, and the blur melts
+                // them into one shape that keeps changing. Black under the grain stays black, so grain only
+                // shows where there is colour.
+                let blobs = ZStack {
                     ForEach(Array(palette.enumerated()), id: \.offset) { i, color in
                         let phase = Double(i) * 2.1
-                        Ellipse()
+                        let size = [0.5, 0.42, 0.36, 0.3][i % 4]
+                        Capsule()
                             .fill(color)
-                            .frame(width: w * (0.58 + 0.08 * sin(t * 0.9 + phase)), height: h * (0.5 + 0.07 * cos(t * 0.7 + phase)))
-                            .rotationEffect(.radians(t * 0.4 + phase))
-                            .offset(x: cos(t * 1.0 + phase) * w * 0.18,
-                                    y: sin(t * 0.8 + phase * 1.3) * h * 0.14)
+                            .frame(width: w * size * (1.25 + 0.35 * sin(t * 0.9 + phase)),
+                                   height: h * size * (0.8 + 0.3 * cos(t * 0.7 + phase * 1.7)))
+                            .rotationEffect(.radians(t * (0.3 + 0.12 * Double(i)) + phase))
+                            .offset(x: cos(t * (0.8 + 0.15 * Double(i)) + phase) * w * 0.2,
+                                    y: sin(t * (0.65 + 0.1 * Double(i)) + phase * 1.3) * h * 0.16)
                             .blendMode(i == 0 ? .normal : .plusLighter)
-                            .opacity(i == 0 ? 1 : 0.8)
+                            .opacity(1)
                     }
                 }
-                .frame(width: w, height: h)
-                .blur(radius: w * 0.11)
-                .saturation(1.35)
-                .brightness(0.1)
-                .overlay(GrainOverlay(opacity: 0.5))
-                .mask(
-                    RadialGradient(colors: [.white, .white.opacity(0.85), .clear], center: .center,
-                                   startRadius: 0, endRadius: min(w, h) * 0.5)
-                )
+                .frame(width: geo.size.width, height: geo.size.height)
+                .blur(radius: w * 0.13)
+                .saturation(1.7)
+                .brightness(0.14)
+                // Grain only where there is colour.
+                blobs.overlay(GrainOverlay(opacity: 0.55).mask(blobs))
             }
         }
     }

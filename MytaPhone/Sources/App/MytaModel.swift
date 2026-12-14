@@ -305,14 +305,21 @@ final class MytaModel: ObservableObject {
         )
         let conn = GlassesConnection(store: store, hosts: hosts)
         // Register as the glasses' assistant each time the link comes up, while Grok Bot is on.
-        let watch = Task<Void, Never> { await Self.registerWhenReady(conn, assistant) }
+        let watch = Task<Void, Never> { [weak self] in
+            await Self.registerWhenReady(conn, assistant) { [weak self] in
+                // The glasses went away: the battery shown is no longer true.
+                guard let self, self.activeTask == nil else { return }
+                self.battery = nil
+                self.glassesStatus = "Not connected"
+            }
+        }
         let made = Live(conn: conn, receiver: receiver, hosts: hosts, assistant: assistant, watch: watch)
         live = made
         return made
     }
 
     /// Register as the glasses' assistant each time the link comes up, while the AI bot is on.
-    private static func registerWhenReady(_ conn: GlassesConnection, _ assistant: ButtonAssistant) async {
+    private static func registerWhenReady(_ conn: GlassesConnection, _ assistant: ButtonAssistant, lost: @escaping () -> Void) async {
         var wasReady = false
         for await st in conn.stateStream() {
             let ready = st.link == .ready
@@ -325,6 +332,7 @@ final class MytaModel: ObservableObject {
                 conn.submit { mux in assistant.registerSoon(on: mux) }
             }
             if !ready { assistant.forget() }
+            if wasReady, !ready { lost() }
             wasReady = ready
         }
     }
@@ -354,7 +362,7 @@ final class MytaModel: ObservableObject {
                 }
                 if Task.isCancelled { return }
                 guard connected else {
-                    glassesStatus = "Not nearby"
+                    glassesStatus = "Not connected"
                     return
                 }
             }

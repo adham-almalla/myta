@@ -13,7 +13,7 @@ struct MainView: View {
         VStack(spacing: 0) {
             header
             Spacer(minLength: 16)
-            bigButton
+            bigButton.zIndex(-1)
             Group {
                 if model.busy {
                     VStack(spacing: 6) {
@@ -88,12 +88,14 @@ struct MainView: View {
                     if model.glassesStatus == "Checking\u{2026}" {
                         ProgressView().controlSize(.mini)
                     } else {
-                        Image(systemName: model.glassesStatus == nil ? batterySymbol : "antenna.radiowaves.left.and.right.slash")
+                        Image(systemName: model.glassesStatus == nil && model.battery != nil ? batterySymbol : "antenna.radiowaves.left.and.right.slash")
                     }
                     if let status = model.glassesStatus {
                         Text(status)
                     } else if let battery = model.battery {
                         Text(battery).monospacedDigit()
+                    } else {
+                        Text("Not connected")
                     }
                 }
                 .font(.myta(13, .medium))
@@ -174,7 +176,8 @@ struct MainView: View {
                 } else {
                     GrainGlow(palette: model.phase == .done ? GrainGlow.fresh : GrainGlow.ember,
                               busy: model.busy || model.glassesStatus == "Checking\u{2026}")
-                        .frame(width: 300, height: 250)
+                        .frame(width: 540, height: 460)
+                        .allowsHitTesting(false)
                     GlassGlassesMark()
                         .frame(width: 190)
                 }

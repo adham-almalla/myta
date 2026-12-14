@@ -176,7 +176,7 @@ struct MainView: View {
                 } else {
                     GrainGlow(palette: model.phase == .done ? GrainGlow.fresh : GrainGlow.ember,
                               busy: model.busy || model.glassesStatus == "Checking\u{2026}")
-                        .frame(width: 540, height: 460)
+                        .frame(width: 380, height: 320)
                         .allowsHitTesting(false)
                     GlassGlassesMark()
                         .frame(width: 190)

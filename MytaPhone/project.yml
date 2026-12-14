@@ -52,7 +52,7 @@ targets:
       properties:
         CFBundleDisplayName: Myta
         CFBundleShortVersionString: "1.0"
-        CFBundleVersion: "15"
+        CFBundleVersion: "16"
         UIBackgroundModes: [bluetooth-central]
         UIAppFonts:
           - Fonts/BricolageMyta-Regular.ttf

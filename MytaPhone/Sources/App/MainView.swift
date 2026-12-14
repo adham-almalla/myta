@@ -173,9 +173,9 @@ struct MainView: View {
                         .frame(width: width)
                 } else {
                     GrainGlow(palette: model.phase == .done ? GrainGlow.fresh : GrainGlow.ember,
-                              dim: model.phase == .working && pulse)
+                              busy: model.busy || model.glassesStatus == "Checking\u{2026}")
                         .frame(width: 300, height: 250)
-                    GlassesMark()
+                    GlassGlassesMark()
                         .frame(width: 190)
                 }
                 if model.phase == .done {

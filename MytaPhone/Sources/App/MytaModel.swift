@@ -94,6 +94,7 @@ final class MytaModel: ObservableObject {
         StayAwake.hold(25)
         StayAwake.glassesConnected()
         if let l = live, l.conn.state.link == .ready { return }
+        if quietTask == nil, activeTask == nil, !settingsOpen { assistantLog("Button link is down; reconnecting") }
         quietCheck()
     }
 
@@ -303,6 +304,7 @@ final class MytaModel: ObservableObject {
         let receiver: AirshipReceiver
         let hosts: RealSessionHostFactory
         let assistant: ButtonAssistant
+        let drive: RlDriveResponder
         let watch: Task<Void, Never>
     }
     private var live: Live?
@@ -312,9 +314,10 @@ final class MytaModel: ObservableObject {
         let receiver = AirshipReceiver(spool: spoolDir)
         // The assistant button: what you say goes to Grok Bot, and the glasses say "Sent".
         let assistant = ButtonAssistant(log: assistantLog, onWords: sendToBot)
+        let drive = RlDriveResponder()
         let hosts = RealSessionHostFactory(
             transports: IOSTransportFactory(store: store),
-            responders: [SVC_AIRSHIP: receiver, SVC_RLDRIVE: RlDriveResponder(), SVC_ASSISTANT: assistant]
+            responders: [SVC_AIRSHIP: receiver, SVC_RLDRIVE: drive, SVC_ASSISTANT: assistant]
         )
         let conn = GlassesConnection(store: store, hosts: hosts)
         // Register as the glasses' assistant each time the link comes up, while Grok Bot is on.
@@ -326,7 +329,7 @@ final class MytaModel: ObservableObject {
                 self.glassesStatus = "Not connected"
             }
         }
-        let made = Live(conn: conn, receiver: receiver, hosts: hosts, assistant: assistant, watch: watch)
+        let made = Live(conn: conn, receiver: receiver, hosts: hosts, assistant: assistant, drive: drive, watch: watch)
         live = made
         return made
     }
@@ -424,6 +427,15 @@ final class MytaModel: ObservableObject {
 
     func cancelQuietCheck() {
         Task { await releaseGlasses() }
+    }
+
+    /// Settings uses the same link as the button, so the button keeps working while Settings is open
+    /// (a second link of its own couldn't answer the button, and the glasses said "not responding").
+    func settingsLink() -> (GlassesConnection, RlDriveResponder) {
+        if let q = quietTask { q.cancel() }
+        let l = liveConnection()
+        if !l.conn.running { l.conn.start() }
+        return (l.conn, l.drive)
     }
 
     func checkBattery() { quietCheck() }

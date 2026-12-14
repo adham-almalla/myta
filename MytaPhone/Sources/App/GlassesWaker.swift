@@ -71,23 +71,15 @@ final class GlassesWaker: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
         if p.state != .connected && p.state != .connecting { central.connect(p, options: nil) }
     }
 
-    // MARK: Test: which Bluetooth notifications do the glasses send? iOS wakes Myta for these, unlike the L2CAP
-    // stream, so if one arrives on a button press, the press itself could wake Myta.
+    // MARK: The glasses' wake signal. Before sending over Myta's link they send a one-byte Bluetooth notification;
+    // iOS wakes Myta for that (not for the link's own data), so a press reaches a running Myta. It also tells us the
+    // glasses want us: if Myta's link is down, bring it back so the button gets an answer.
 
-    private var heard: [CBUUID: Int] = [:]
+    private var lastSignalLog = Date.distantPast
 
     private func listen(_ p: CBPeripheral) {
         p.delegate = self
-        heard = [:]
         p.discoverServices(nil)
-    }
-
-    private static func state() -> String {
-        switch UIApplication.shared.applicationState {
-        case .active: "open"
-        case .inactive: "inactive"
-        default: "background"
-        }
     }
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
@@ -106,23 +98,18 @@ final class GlassesWaker: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
         MainActor.assumeIsolated {
-            let svc = characteristic.service?.uuid.uuidString ?? "?"
-            if let error {
-                assistantLog("BLE test: can't listen to \(svc)/\(characteristic.uuid.uuidString): \(error.localizedDescription)")
-            } else {
-                assistantLog("BLE test: listening to \(svc)/\(characteristic.uuid.uuidString)")
-            }
+            if let error { assistantLog("Can't hear the glasses' wake signal: \(error.localizedDescription)") }
         }
     }
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         MainActor.assumeIsolated {
-            let n = (heard[characteristic.uuid] ?? 0) + 1
-            heard[characteristic.uuid] = n
-            guard n <= 40 || n % 50 == 0 else { return }
-            let v = characteristic.value ?? Data()
-            let hex = v.prefix(16).map { String(format: "%02x", $0) }.joined()
-            assistantLog("BLE test: \(characteristic.uuid.uuidString) #\(n) \(v.count) bytes \(hex) (\(Self.state()))")
+            guard GrokBot.shared.enabled else { return }
+            if UIApplication.shared.applicationState == .background, Date().timeIntervalSince(lastSignalLog) > 10 {
+                lastSignalLog = Date()
+                assistantLog("Wake signal from the glasses")
+            }
+            onGlasses?()
         }
     }
 

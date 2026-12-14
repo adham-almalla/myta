@@ -209,6 +209,12 @@ public final class GlassesSettings: @unchecked Sendable {
         tasks = [t1, t2, t3]
     }
 
+    /// Stop following the connection (it may outlive these settings).
+    public func close() {
+        tasks.forEach { $0.cancel() }
+        tasks = []
+    }
+
     deinit {
         tasks.forEach { $0.cancel() }
     }

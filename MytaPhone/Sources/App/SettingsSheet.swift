@@ -43,13 +43,7 @@ final class GlassesSettingsModel: ObservableObject {
 
     func start() {
         guard connection == nil else { return }
-        let receiver = AirshipReceiver(spool: FileManager.default.temporaryDirectory.appendingPathComponent("myta-spool"))
-        let drive = RlDriveResponder()
-        let hosts = RealSessionHostFactory(
-            transports: IOSTransportFactory(store: store),
-            responders: [SVC_AIRSHIP: receiver, SVC_RLDRIVE: drive]
-        )
-        let conn = GlassesConnection(store: store, hosts: hosts)
+        let (conn, drive) = MytaModel.shared.settingsLink()
         let gs = GlassesSettings(connection: conn, drive: drive)
         self.connection = conn
         self.settings = gs
@@ -68,16 +62,15 @@ final class GlassesSettingsModel: ObservableObject {
                 }
             }
         }
-        conn.start()
     }
 
     func stop() {
         watchTask?.cancel()
         watchTask = nil
-        let conn = connection
+        // The link is the button's: leave it up.
+        settings?.close()
         connection = nil
         settings = nil
-        Task { await conn?.stop() }
     }
 
     func toggle(_ key: String, on: Bool) {

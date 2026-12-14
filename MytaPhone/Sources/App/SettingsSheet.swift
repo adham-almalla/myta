@@ -382,6 +382,9 @@ struct GrokBotSection: View {
                 if status.waiting > 0 {
                     LabeledContent("Waiting to send", value: "\(status.waiting)")
                 }
+                if !status.lines.isEmpty {
+                    ShareLink("Share button log", item: status.logText)
+                }
                 Button("Disconnect", role: .destructive) { confirmDisconnect = true }
                     .confirmationDialog("Disconnect your AI bot?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
                         Button("Disconnect", role: .destructive) { grok.signOut() }
@@ -402,9 +405,9 @@ struct GrokBotSection: View {
     private func applyButton() {
         guard model.loaded, grok.enabled else { return }
         func value(_ key: String) -> String? { model.items.first { $0.key == key }?.textValue ?? model.items.first { $0.key == key }?.on.map { $0 ? "true" : "false" } }
-        if model.items.first(where: { $0.key == "wakeword_enabled" })?.on != false {
-            model.set("wakeword_enabled", value: "false")
-        }
+        // "Hey Meta" off, but the glasses' assistant itself on: the button needs it.
+        model.set("wakeword_enabled", value: "false")
+        model.set("assistant_enabled", value: "true")
         let key = button == "press" ? "assignable_action_button_short_press_mapping"
             : button == "hold" ? "assignable_action_button_long_press_mapping" : nil
         if let key, value(key) != "2" { model.set(key, value: "2") }

@@ -75,7 +75,8 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
                 try await Task.sleep(nanoseconds: 30_000_000)
             }
             try await announceSession(mux, m0)
-            log("Ready")
+            let (m0ok, s0ok, proto) = l.lock.withLock { (l.m0Answered, l.s0Answered, l.proto) }
+            log(m0ok && s0ok ? "Ready (protocol \(proto))" : "Glasses didn't answer the button setup (message \(m0ok), stream \(s0ok))")
         } catch {
             log("Couldn't set up the button: \(error)")
         }
@@ -107,8 +108,13 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
     // MARK: - Responder
 
     public func respond(message: DataXMessage, connection: DataXConnection) async throws {
-        guard let l = lock.withLock({ link }), l.mux === connection else { return }
+        guard let l = lock.withLock({ link }), l.mux === connection else {
+            log("Ignored assistant message \(message.info.messageType): not registered on this link")
+            return
+        }
         let payload = message.payload
+        let type = message.info.messageType
+        if type != MT_STREAM_AUDIO, type != 0 { log("Glasses sent \(type)") }
         switch message.info.messageType {
         case MT_INIT_MESSAGE_RESPONSE:
             var p = 0
@@ -125,6 +131,7 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
             // The microphone opens for an interaction: {1 stream id, 2 interaction id}.
             guard let h = try? Wire.parse(payload) else { return }
             let mic = MicAudio(interaction: String(decoding: h.bytes(2), as: UTF8.self))
+            log("Microphone open")
             l.lock.withLock { l.mic = mic }
             if lock.withLock({ transcriber }) != nil { Task { await self.unanswered(l, mic) } }
         case MT_STREAM_AUDIO, 0:
@@ -143,6 +150,7 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
         if type == MT_SEGMENTED_HEADER || type == MT_SEGMENTED_BUFFER { return try await segment(l, type, blob) }
         guard type == MT_NET_EVENT, let event = try? parseNetEvent(blob) else { return }
         let fields = (try? Thrift.loads(event.body)) ?? [:]
+        log("Glasses event \(event.id)")
         switch event.id {
         case EV_SESSION_MODE_UPDATE_RESPONSE:
             let id = text(fields[1])

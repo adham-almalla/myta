@@ -340,6 +340,7 @@ final class MytaModel: ObservableObject {
                 } else {
                     assistant.setTranscriber(nil)
                 }
+                assistantLog("Glasses connected, setting up the button")
                 conn.submit { mux in assistant.registerSoon(on: mux) }
             }
             if !ready { assistant.forget() }

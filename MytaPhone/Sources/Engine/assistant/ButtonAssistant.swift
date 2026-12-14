@@ -9,6 +9,8 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
     /// The words heard; returns what the glasses should say ("Sent").
     private let onWords: @Sendable (String) async -> String
     private let log: @Sendable (String) -> Void
+    /// The last press's audio (16 kHz mono), so it can be shared and listened to.
+    nonisolated(unsafe) public static var lastAudio: [Float] = []
     private let lock = NSLock()
     private var link: Link?
     /// The phone's own transcription of the glasses' microphone, when chosen; nil uses the glasses' words.
@@ -207,9 +209,16 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
         let samples = mic.samples()
         log("Microphone closed: \(mic.packetCount) packets, \(String(format: "%.1f", Double(samples.count) / 16000)) s of audio")
         if samples.isEmpty { log("Couldn't decode the audio: \(mic.problem); first packet \(mic.firstBytes)") }
+        else {
+            let rms = (samples.reduce(0) { $0 + $1 * $1 } / Float(samples.count)).squareRoot()
+            let peak = samples.reduce(0) { max($0, abs($1)) }
+            log(String(format: "Audio level %.3f, peak %.2f", rms, peak))
+            ButtonAssistant.lastAudio = samples
+        }
         let started = Date()
         let own = (await t(samples))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !own.isEmpty { log("Phone heard \"\(own)\" in \(Int(Date().timeIntervalSince(started) * 1000)) ms") }
+        else if !samples.isEmpty { log("Phone heard nothing in \(Int(Date().timeIntervalSince(started) * 1000)) ms") }
         var words = own
         var interaction = mic.interaction
         if words.isEmpty {

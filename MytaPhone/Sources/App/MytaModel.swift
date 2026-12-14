@@ -84,6 +84,16 @@ final class MytaModel: ObservableObject {
     var busy: Bool { phase == .working || settingsOpen }
     var light: Color { phase == .done ? Color.doneGreen : Color.notDoneRed }
 
+    /// One model for the app, so a background wake-up (no screen) and the UI share the same connection.
+    static let shared = MytaModel()
+
+    /// The glasses connected while Myta may be in the background: take the link and register the button.
+    func glassesNearby() {
+        guard GrokBot.shared.enabled else { return }
+        if let l = live, l.conn.state.link == .ready { return }
+        quietCheck()
+    }
+
     var ownsGlasses: Bool {
         ((try? store.all()) ?? []).isEmpty == false
     }

@@ -379,6 +379,9 @@ struct GrokBotSection: View {
                         Text("\(status.line) · \(at.formatted(date: .omitted, time: .shortened))")
                     }
                 }
+                if status.waiting > 0 {
+                    LabeledContent("Waiting to send", value: "\(status.waiting)")
+                }
                 Button("Disconnect", role: .destructive) { confirmDisconnect = true }
                     .confirmationDialog("Disconnect your AI bot?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
                         Button("Disconnect", role: .destructive) { grok.signOut() }
@@ -391,7 +394,7 @@ struct GrokBotSection: View {
         }
         .task(id: grok.signedIn) { if grok.signedIn && grok.bots.isEmpty { await grok.loadBots() } }
         .onChange(of: model.loaded) { _, loaded in if loaded { applyButton() } }
-        .onChange(of: grok.enabled) { _, on in if on { applyButton() } }
+        .onChange(of: grok.enabled) { _, on in if on { applyButton(); GlassesWaker.shared.refresh() } }
     }
 
     /// The chosen button opens the assistant, which goes to the AI bot; "Hey Meta" goes off. Written whenever the

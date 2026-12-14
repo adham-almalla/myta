@@ -1,4 +1,5 @@
 import CoreBluetooth
+import UIKit
 import Engine
 import Foundation
 
@@ -128,9 +129,7 @@ public final class BluetoothL2capTransport: NSObject, Transport, CBCentralManage
                 self.readTries = 0
                 self.triedHeld = false
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 45) { [weak self] in
-                self?.failConnect(TransportConnectException(.noAnswer, "Couldn't reach the glasses within 45 seconds"))
-            }
+            armTimeout()
             DispatchQueue.main.async {
                 if self.central == nil {
                     self.central = CBCentralManager(delegate: self, queue: .main)
@@ -313,6 +312,19 @@ public final class BluetoothL2capTransport: NSObject, Transport, CBCentralManage
         }
         pipe.open()
         cont?.resume()
+    }
+
+    /// 45 seconds to reach the glasses while on screen; in the background keep waiting, since a pending connect
+    /// costs nothing and wakes the app when the glasses show up.
+    private func armTimeout() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 45) { [weak self] in
+            guard let self, self.lock.withLock({ self.connectContinuation != nil }) else { return }
+            if UIApplication.shared.applicationState == .active {
+                self.failConnect(TransportConnectException(.noAnswer, "Couldn't reach the glasses within 45 seconds"))
+            } else {
+                self.armTimeout()
+            }
+        }
     }
 
     private func failConnect(_ error: Error) {

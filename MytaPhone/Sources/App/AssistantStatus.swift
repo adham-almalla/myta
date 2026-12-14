@@ -6,6 +6,8 @@ final class AssistantStatus: ObservableObject {
     static let shared = AssistantStatus()
     @Published var line = ""
     @Published var at: Date?
+    /// Notes saved on the phone, waiting for internet or a sign-in.
+    @Published var waiting = 0
 }
 
 let assistantLog: @Sendable (String) -> Void = { message in

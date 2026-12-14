@@ -102,24 +102,47 @@ final class GrokBot: ObservableObject {
 
     // MARK: Sending (called from the assistant, off the main actor)
 
-    /// Send [text] to the chosen bot. Returns what the glasses say.
+    /// Send [text] to the chosen bot, or keep it to send later. Returns what the glasses say.
     nonisolated static func send(_ text: String) async -> String {
+        let note = Outbox.Note(text: text)
+        // Older notes go first, so the bot gets them in the order they were said.
+        if await Outbox.shared.isEmpty {
+            switch await deliver(note) {
+            case .sent: return "Sent"
+            case .refused: return "Not sent"
+            case .noBot: return "No bot connected"
+            case .signedOut: await Outbox.shared.add(note); return "Saved. Connect your bot again"
+            case .later: await Outbox.shared.add(note); return "Saved. I'll send it when you're online"
+            }
+        }
+        await Outbox.shared.add(note)
+        await Outbox.shared.flush()
+        return await Outbox.shared.contains(note.id) ? "Saved. I'll send it when you're online" : "Sent"
+    }
+
+    enum Delivery { case sent, refused, noBot, signedOut, later }
+
+    /// One try at delivering [note]. Its id travels as the message id, so a retry is the same message.
+    nonisolated static func deliver(_ note: Outbox.Note) async -> Delivery {
         let (botId, token) = await MainActor.run { (GrokBot.shared.botId, Keychain.read("grokbot.token")) }
-        guard let token, !botId.isEmpty else { return "No bot connected" }
+        guard !botId.isEmpty else { return .noBot }
+        guard let token else { return .signedOut }
         let body: [String: Any] = [
-            "agentId": botId, "messageId": UUID().uuidString.lowercased(), "text": text,
-            "sentAtMs": String(Int64(Date().timeIntervalSince1970 * 1000)), "isFork": false, "sessionId": "",
+            "agentId": botId, "messageId": note.id, "text": note.text,
+            "sentAtMs": String(note.saidAtMs), "isFork": false, "sessionId": "",
             "source": 2, "initiator": 1,
         ]
         do {
             let reply = try await post("https://api2.cursor.sh/aiserver.v1.GrokBotService/SendGrokBotUserMessage",
                                        headers: apiHeaders(token), body: body)
-            if let r = reply as? [String: Any], r["refusal"] != nil, !(r["refusal"] is NSNull) { return "Not sent" }
-            return "Sent"
+            if let r = reply as? [String: Any], r["refusal"] != nil, !(r["refusal"] is NSNull) { return .refused }
+            return .sent
         } catch HttpFailure.status(let code) where code == 401 {
-            return "Connect your bot again"
+            return .signedOut
+        } catch HttpFailure.status(let code) where (400..<500).contains(code) && code != 408 && code != 429 {
+            return .refused
         } catch {
-            return "Not sent"
+            return .later
         }
     }
 

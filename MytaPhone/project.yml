@@ -52,8 +52,9 @@ targets:
       properties:
         CFBundleDisplayName: Myta
         CFBundleShortVersionString: "1.0"
-        CFBundleVersion: "22"
-        UIBackgroundModes: [bluetooth-central]
+        CFBundleVersion: "23"
+        UIBackgroundModes: [bluetooth-central, fetch]
+        BGTaskSchedulerPermittedIdentifiers: [myta.outbox.refresh]
         UIAppFonts:
           - Fonts/BricolageMyta-Regular.ttf
           - Fonts/BricolageMyta-Medium.ttf

@@ -1,0 +1,104 @@
+import BackgroundTasks
+import CoreBluetooth
+import Engine
+import UIKit
+
+/// Keeps a standing Bluetooth connect request on the glasses, under a restore identifier, so iOS wakes Myta (or
+/// relaunches it after it was closed to save memory) whenever the glasses come in range. That is what lets the AI bot
+/// button work for days without opening the app. Only a swipe-away in the app switcher stops this, until the next open.
+@MainActor
+final class GlassesWaker: NSObject, CBCentralManagerDelegate {
+    static let shared = GlassesWaker()
+    static let restoreId = "myta.glasses.wake"
+    static let refreshTask = "myta.outbox.refresh"
+
+    private var central: CBCentralManager?
+    private var held: CBPeripheral?
+    /// Called when the glasses connect at the system level: open Myta's own link and register the button.
+    var onGlasses: (() -> Void)?
+
+    /// Call early in launch, or iOS won't hand the restored connection back.
+    func start() {
+        guard central == nil else { return }
+        central = CBCentralManager(delegate: self, queue: .main, options: [
+            CBCentralManagerOptionRestoreIdentifierKey: Self.restoreId,
+            CBCentralManagerOptionShowPowerAlertKey: false,
+        ])
+    }
+
+    /// Ask again for the glasses saved now (after setup, or when the AI bot gets turned on).
+    func refresh() {
+        guard let central, central.state == .poweredOn else { return }
+        holdKnownGlasses(central)
+    }
+
+    nonisolated func centralManager(_ central: CBCentralManager, willRestoreState dict: [String: Any]) {
+        let restored = dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral] ?? []
+        MainActor.assumeIsolated {
+            if let p = restored.first { held = p }
+            assistantLog("Woken by the glasses")
+        }
+    }
+
+    nonisolated func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        MainActor.assumeIsolated {
+            guard central.state == .poweredOn else { return }
+            holdKnownGlasses(central)
+            if held?.state == .connected { onGlasses?() }
+        }
+    }
+
+    nonisolated func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        MainActor.assumeIsolated { onGlasses?() }
+    }
+
+    nonisolated func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        // Leave a fresh request standing: CoreBluetooth's connect never times out and wakes us when it lands.
+        MainActor.assumeIsolated { central.connect(peripheral, options: nil) }
+    }
+
+    nonisolated func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        MainActor.assumeIsolated { central.connect(peripheral, options: nil) }
+    }
+
+    private func holdKnownGlasses(_ central: CBCentralManager) {
+        guard GrokBot.shared.enabled,
+              let address = (try? MytaModel.shared.store.load())?.glassesAddress,
+              let id = UUID(uuidString: address),
+              let p = held?.identifier == id ? held : central.retrievePeripherals(withIdentifiers: [id]).first
+        else { return }
+        held = p
+        if p.state != .connected && p.state != .connecting { central.connect(p, options: nil) }
+    }
+
+    // MARK: Background refresh: send saved notes even if the app isn't opened.
+
+    static func registerRefresh() {
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: refreshTask, using: nil) { task in
+            // Schedule the next one first: if this run is killed, the chain still goes on.
+            scheduleRefresh()
+            let run = Task {
+                await Outbox.shared.flush()
+                task.setTaskCompleted(success: true)
+            }
+            task.expirationHandler = { run.cancel() }
+        }
+    }
+
+    static func scheduleRefresh() {
+        let request = BGAppRefreshTaskRequest(identifier: refreshTask)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
+        try? BGTaskScheduler.shared.submit(request)
+    }
+}
+
+final class MytaAppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        GlassesWaker.registerRefresh()
+        let model = MytaModel.shared
+        GlassesWaker.shared.onGlasses = { [weak model] in model?.glassesNearby() }
+        GlassesWaker.shared.start()
+        GlassesWaker.scheduleRefresh()
+        return true
+    }
+}

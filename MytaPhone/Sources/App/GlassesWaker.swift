@@ -7,7 +7,7 @@ import UIKit
 /// relaunches it after it was closed to save memory) whenever the glasses come in range. That is what lets the AI bot
 /// button work for days without opening the app. Only a swipe-away in the app switcher stops this, until the next open.
 @MainActor
-final class GlassesWaker: NSObject, CBCentralManagerDelegate {
+final class GlassesWaker: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     static let shared = GlassesWaker()
     static let restoreId = "myta.glasses.wake"
     static let refreshTask = "myta.outbox.refresh"
@@ -44,12 +44,12 @@ final class GlassesWaker: NSObject, CBCentralManagerDelegate {
         MainActor.assumeIsolated {
             guard central.state == .poweredOn else { return }
             holdKnownGlasses(central)
-            if held?.state == .connected { onGlasses?() }
+            if let p = held, p.state == .connected { onGlasses?(); listen(p) }
         }
     }
 
     nonisolated func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
-        MainActor.assumeIsolated { onGlasses?() }
+        MainActor.assumeIsolated { onGlasses?(); listen(peripheral) }
     }
 
     nonisolated func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
@@ -69,6 +69,61 @@ final class GlassesWaker: NSObject, CBCentralManagerDelegate {
         else { return }
         held = p
         if p.state != .connected && p.state != .connecting { central.connect(p, options: nil) }
+    }
+
+    // MARK: Test: which Bluetooth notifications do the glasses send? iOS wakes Myta for these, unlike the L2CAP
+    // stream, so if one arrives on a button press, the press itself could wake Myta.
+
+    private var heard: [CBUUID: Int] = [:]
+
+    private func listen(_ p: CBPeripheral) {
+        p.delegate = self
+        heard = [:]
+        p.discoverServices(nil)
+    }
+
+    private static func state() -> String {
+        switch UIApplication.shared.applicationState {
+        case .active: "open"
+        case .inactive: "inactive"
+        default: "background"
+        }
+    }
+
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        MainActor.assumeIsolated {
+            for s in peripheral.services ?? [] { peripheral.discoverCharacteristics(nil, for: s) }
+        }
+    }
+
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        MainActor.assumeIsolated {
+            for c in service.characteristics ?? [] where c.properties.contains(.notify) || c.properties.contains(.indicate) {
+                if !c.isNotifying { peripheral.setNotifyValue(true, for: c) }
+            }
+        }
+    }
+
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        MainActor.assumeIsolated {
+            let svc = characteristic.service?.uuid.uuidString ?? "?"
+            if let error {
+                assistantLog("BLE test: can't listen to \(svc)/\(characteristic.uuid.uuidString): \(error.localizedDescription)")
+            } else {
+                assistantLog("BLE test: listening to \(svc)/\(characteristic.uuid.uuidString)")
+            }
+        }
+    }
+
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        MainActor.assumeIsolated {
+            let n = (heard[characteristic.uuid] ?? 0) + 1
+            heard[characteristic.uuid] = n
+            guard n <= 40 || n % 50 == 0 else { return }
+            let v = characteristic.value ?? Data()
+            let hex = v.prefix(16).map { String(format: "%02x", $0) }.joined()
+            assistantLog("BLE test: \(characteristic.uuid.uuidString) #\(n) \(v.count) bytes \(hex) (\(Self.state()))")
+        }
     }
 
     // MARK: Background refresh: send saved notes even if the app isn't opened.

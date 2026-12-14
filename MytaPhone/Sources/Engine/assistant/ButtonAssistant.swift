@@ -47,6 +47,8 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
         var glassesFinal = false
         /// The glasses closed the press without words (ev59): they heard nothing.
         var glassesGaveUp = false
+        /// The glasses carried out a command themselves (ev55, "Hey Meta, take a photo"): not one for the bot.
+        var glassesActed = false
         var segments: [String: (Int, Int, Data)] = [:]
         var mic: MicAudio?
         var closed = Set<String>()
@@ -157,7 +159,7 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
             let mic = MicAudio(interaction: String(decoding: h.bytes(2), as: UTF8.self))
             log("Microphone open")
             lock.withLock { warmUp }?()
-            l.lock.withLock { l.mic = mic; l.glassesHeard = nil; l.glassesFinal = false; l.glassesGaveUp = false }
+            l.lock.withLock { l.mic = mic; l.glassesHeard = nil; l.glassesFinal = false; l.glassesGaveUp = false; l.glassesActed = false }
             Task { await self.finishPress(l, mic) }
         case MT_STREAM_AUDIO, 0:
             l.lock.withLock { l.mic }?.hear(payload)
@@ -191,6 +193,7 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
             for f in fields.keys.sorted() { if let v = fields[f] as? Int64 { w.i32(f, Int32(truncatingIfNeeded: v)) } }
             try await l.mux.send(m0, payload: netEvent(EV_SESSION_STATE_BROADCAST, w.done()), messageType: MT_NET_EVENT)
         case EV_ACTION_FULFILLMENT_REQUEST:
+            l.lock.withLock { if l.mic != nil { l.glassesActed = true } }
             let id = text(strct(fields[1])[1])
             try await l.mux.send(m0, payload: netEvent(EV_ACTION_FULFILLMENT_RESPONSE, ThriftWriter().str(1, id).bool(2, true).done()), messageType: MT_NET_EVENT)
         case EV_MWA_VOICE_INTERACTION_CLOSE_REQUEST:
@@ -245,6 +248,13 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
         ButtonAssistant.lastAudio = samples
         ButtonAssistant.lastPackets = mic.rawPackets()
 
+        // Give a command the glasses carry out themselves a moment to show up, so it isn't also sent to the bot.
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        if l.lock.withLock({ l.glassesActed }) {
+            l.lock.withLock { _ = l.taken.insert("mic:" + mic.interaction) }
+            log("The glasses did that themselves")
+            return
+        }
         var own = ""
         if let t = lock.withLock({ transcriber }), !samples.isEmpty {
             let started = Date()
@@ -266,7 +276,7 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
         let g = l.lock.withLock { l.glassesHeard }
         let words = own.isEmpty ? (g?.words ?? "") : own
         let interaction = (g?.interaction).flatMap { $0.isEmpty ? nil : $0 } ?? mic.interaction
-        guard !interaction.isEmpty,
+        guard !l.lock.withLock({ l.glassesActed }), !interaction.isEmpty,
               l.lock.withLock({ l.taken.insert("mic:" + mic.interaction).inserted && l.taken.insert(interaction).inserted })
         else { return }
         l.lock.withLock { l.glassesHeard = nil; l.glassesFinal = false; l.glassesGaveUp = false }

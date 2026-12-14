@@ -49,6 +49,11 @@ final class GlassesSettingsModel: ObservableObject {
             for await st in stream {
                 if Task.isCancelled { break }
                 if st.readAt != nil {
+                    // Older Myta turned "Hey Meta" off when a bot or button was chosen; turn it back on once.
+                    if !UserDefaults.standard.bool(forKey: "heyMetaRestored"), st.stored["wakeword_enabled"].map(asBool) == false {
+                        UserDefaults.standard.set(true, forKey: "heyMetaRestored")
+                        _ = gs.write("wakeword_enabled", "true")
+                    }
                     self.items = Self.describe(settings: gs, state: st)
                     self.loaded = true
                     self.status = st.problem
@@ -404,8 +409,7 @@ struct GrokBotSection: View {
     private func applyButton() {
         guard model.loaded, grok.enabled else { return }
         func value(_ key: String) -> String? { model.items.first { $0.key == key }?.textValue ?? model.items.first { $0.key == key }?.on.map { $0 ? "true" : "false" } }
-        // "Hey Meta" off, but the glasses' assistant itself on: the button needs it.
-        model.set("wakeword_enabled", value: "false")
+        // The glasses' assistant on: the button needs it. "Hey Meta" is left as the user set it.
         model.set("assistant_enabled", value: "true")
         // No second listen after the reply: one press, one note.
         model.set("assistant_follow_up_enabled", value: "false")
@@ -423,6 +427,7 @@ let PICKED: [(key: String, group: String, label: String, note: String)] = [
     ("assignable_action_button_long_press_mapping", "Buttons", "Action button hold", "What holding the action button does."),
     ("capture_button_short_long_press", "Buttons", "Capture button", "Which takes a photo and which records video: a press or a hold."),
     ("tap_and_hold_mapping", "Buttons", "Touchpad hold", "What touching and holding the side of the glasses does."),
+    ("wakeword_enabled", "Buttons", "Hey Meta", "The glasses' own voice commands, like \u{201C}take a photo\u{201D}. Questions go to your bot."),
     ("captouch_enabled", "Buttons", "Touchpad", "Turn off to stop accidental touches. Comes back when you fold the glasses."),
     ("sg_captouch_invert_swipe_direction_horizontal", "Buttons", "Reverse side swipes", "Flips forward and back swipes, like volume."),
     ("sg_captouch_invert_swipe_direction_vertical", "Buttons", "Reverse up/down swipes", "Flips up and down swipes."),

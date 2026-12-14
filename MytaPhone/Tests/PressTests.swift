@@ -88,4 +88,16 @@ final class PressTests: XCTestCase {
         XCTAssertEqual(box.said, ["Said \"I didn't catch that.\""])
         XCTAssertLessThan(Date().timeIntervalSince(started), 2)
     }
+
+    /// "Hey Meta, take a photo": the glasses do it themselves (ev55), so nothing goes to the bot and Myta stays quiet.
+    func testGlassesOwnCommandIsLeftAlone() async throws {
+        let (a, mux, box) = make(phone: "Take a photo.")
+        var audio = Data()
+        for _ in 0..<25 { audio += Data([0, 0, 0, 5, 0, 0, 0, 0, 0x48]) }
+        let action = netEvent(EV_ACTION_FULFILLMENT_REQUEST, ThriftWriter().struct(1, ThriftWriter().str(1, "a1").done()).done())
+        try await press(a, mux, [msg(MT_STREAM_HEADER, open), msg(MT_STREAM_AUDIO, audio), msg(MT_STREAM_END, Data()), msg(MT_NET_EVENT, action)])
+        await waitFor(box, 1.5)
+        XCTAssertTrue(box.words.isEmpty)
+        XCTAssertTrue(box.said.isEmpty)
+    }
 }

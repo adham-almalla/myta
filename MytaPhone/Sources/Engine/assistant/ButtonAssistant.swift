@@ -66,6 +66,8 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
         var glassesGaveUp = false
         /// The glasses carried out a command themselves (ev55, "Hey Meta, take a photo"): not one for the bot.
         var glassesActed = false
+        /// A request the glasses understood as one of their own commands (a call, music), not a question: (interaction, intent).
+        var glassesCommand: (interaction: String, intent: String)?
         var segments: [String: (Int, Int, Data)] = [:]
         var mic: MicAudio?
         var closed = Set<String>()
@@ -180,7 +182,7 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
             lock.withLock {
                 if var p = pending, !p.claimed, Date() < p.deadline.addingTimeInterval(3) { p.claimed = true; pending = p }
             }
-            l.lock.withLock { l.mic = mic; l.glassesHeard = nil; l.glassesFinal = false; l.glassesGaveUp = false; l.glassesActed = false }
+            l.lock.withLock { l.mic = mic; l.glassesHeard = nil; l.glassesFinal = false; l.glassesGaveUp = false; l.glassesActed = false; l.glassesCommand = nil }
             Task { await self.finishPress(l, mic) }
         case MT_STREAM_AUDIO, 0:
             l.lock.withLock { l.mic }?.hear(payload)
@@ -224,20 +226,35 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
                 if !id.isEmpty { l.closed.insert(id) }
                 if l.mic != nil, l.glassesHeard == nil { l.glassesGaveUp = true }
             }
+            // Their own words for what they did ("take a photo", "play music"): that turn was theirs, not the bot's.
+            let did = text(strct(fields[2])[3]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !did.isEmpty, !Self.wakeWordOnly(did) {
+                log("The glasses did \"\(did)\" themselves")
+                l.lock.withLock { if l.mic != nil, l.glassesHeard == nil { l.glassesActed = true } }
+            }
         case EV_FULFILLMENT_REQUEST:
             let interaction = text(fields[1])
             let words = text(strct(strct(fields[2])[1])[1]).trimmingCharacters(in: .whitespacesAndNewlines)
             l.lock.withLock { l.simplified = (fields[30] as? Bool) != false }
-            log("Glasses heard \"\(words)\"")
+            // What the glasses understood it as: field 23, else the intent in 55 or in the understanding.
+            let nlu = strct(fields[55]).isEmpty ? strct(strct(strct(fields[2])[2])[2]) : strct(fields[55])
+            let intent = text(fields[23]).isEmpty ? text(nlu[1]) : text(fields[23])
+            log("Glasses heard \"\(words)\"" + (intent.isEmpty ? "" : " (\(intent))"))
+            let command = Self.isGlassesCommand(intent) || Self.wakeWordOnly(words)
             if let m = l.lock.withLock({ l.mic }), !l.lock.withLock({ l.taken.contains("mic:" + m.interaction) }) {
                 // A press is under way: finishPress picks the words once the microphone closes.
                 l.lock.withLock {
                     l.glassesHeard = (interaction, words)
+                    l.glassesCommand = command ? (interaction, intent) : nil
                     if m.isEnded { l.glassesFinal = true }
                 }
                 return
             }
             guard !interaction.isEmpty, l.lock.withLock({ l.taken.insert(interaction).inserted }) else { return }
+            if command {
+                Task { await self.declineCommand(l, interaction: interaction, intent: intent, words: words) }
+                return
+            }
             let mic = l.lock.withLock { l.mic }
             mic.map { m in l.lock.withLock { _ = l.taken.insert("mic:" + m.interaction) } }
             Task { await self.handle(l, interaction: interaction, words: words, mic: mic) }
@@ -271,6 +288,7 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
 
         // Give a command the glasses carry out themselves a moment to show up, so it isn't also sent to the bot.
         try? await Task.sleep(nanoseconds: 300_000_000)
+        if await glassesCommandDone(l, mic) { return }
         if l.lock.withLock({ l.glassesActed }) {
             l.lock.withLock { _ = l.taken.insert("mic:" + mic.interaction) }
             log("The glasses did that themselves")
@@ -286,6 +304,20 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
                 log(own.isEmpty ? "Phone heard nothing in \(ms) ms" : "Phone heard \"\(own)\" in \(ms) ms")
             }
         }
+        // The glasses tell what they made of it as the microphone closes: wait a moment for that before sending.
+        let verdict = Date().addingTimeInterval(1)
+        while Date() < verdict {
+            let (final, gaveUp, acted) = l.lock.withLock { (l.glassesFinal, l.glassesGaveUp, l.glassesActed) }
+            if final || gaveUp || acted { break }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        if l.lock.withLock({ l.glassesActed }) {
+            l.lock.withLock { _ = l.taken.insert("mic:" + mic.interaction) }
+            log("The glasses did that themselves")
+            await sendClaimed()
+            return
+        }
+        if await glassesCommandDone(l, mic) { return }
         let both = lock.withLock { bothVersions }()
         if own.isEmpty || both {
             // The glasses' full words come a moment after the microphone closes; an early guess may already be here.
@@ -296,8 +328,9 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
         }
+        if await glassesCommandDone(l, mic) { return }
         let g = l.lock.withLock { l.glassesHeard }
-        let words = own.isEmpty ? (g?.words ?? "") : own
+        let words = Self.withoutWakeWord(own.isEmpty ? (g?.words ?? "") : own)
         let interaction = (g?.interaction).flatMap { $0.isEmpty ? nil : $0 } ?? mic.interaction
         guard !l.lock.withLock({ l.glassesActed }), !interaction.isEmpty,
               l.lock.withLock({ l.taken.insert("mic:" + mic.interaction).inserted && l.taken.insert(interaction).inserted })
@@ -331,6 +364,50 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
         let reply = await onWords(message)
         do { try await speak(l, interaction: interaction, transcript: words.isEmpty ? message : words, text: reply) }
         catch { log("Couldn't answer on the glasses: \(error)") }
+    }
+
+    /// The glasses took this press as one of their own commands: answer it briefly, and don't send it to the bot.
+    private func glassesCommandDone(_ l: Link, _ mic: MicAudio) async -> Bool {
+        guard let c = l.lock.withLock({ l.glassesCommand }),
+              l.lock.withLock({ l.taken.insert("mic:" + mic.interaction).inserted && l.taken.insert(c.interaction).inserted })
+        else { return false }
+        let words = l.lock.withLock { l.glassesHeard?.words ?? "" }
+        l.lock.withLock { l.glassesHeard = nil; l.glassesFinal = false; l.glassesGaveUp = false; l.glassesCommand = nil }
+        await sendClaimed()
+        await declineCommand(l, interaction: c.interaction, intent: c.intent, words: words)
+        return true
+    }
+
+    private func declineCommand(_ l: Link, interaction: String, intent: String, words: String) async {
+        if Self.wakeWordOnly(words) || intent == "IN:WAKE_WORD" { log("Just \"Hey Meta\"; nothing to send"); return }
+        log("A glasses command (\(intent)); not sent to your bot")
+        let reply = intent.contains("CALL") ? "I can't make calls yet." : "I can't do that one yet."
+        do { try await speak(l, interaction: interaction, transcript: words, text: reply) }
+        catch { log("Couldn't answer on the glasses: \(error)") }
+    }
+
+    /// Intents for the glasses' own features, not questions: calls, music and media, the camera, volume and the like.
+    static func isGlassesCommand(_ intent: String) -> Bool {
+        let parts = Set(intent.uppercased().replacingOccurrences(of: "IN:", with: "").split(separator: "_").map(String.init))
+        return !parts.isDisjoint(with: commandWords) || ["IN:STOP", "IN:CANCEL", "IN:NEVER_MIND", "IN:NEGATE_INTENT"].contains(intent.uppercased())
+    }
+    static let commandWords: Set<String> = ["CALL", "CALLS", "DIAL", "MUSIC", "MEDIA", "PODCAST", "AUDIOBOOK", "TRACK", "SONG",
+                                             "PLAYLIST", "RADIO", "VOLUME", "PHOTO", "PICTURE", "VIDEO", "CAPTURE", "RECORDING", "BATTERY",
+                                             "FOCUS", "LIVE", "WAKE", "MUTE", "UNMUTE", "HANGUP", "ANSWER"]
+
+    static let wakeWord = try! NSRegularExpression(
+        pattern: "^\\s*(hey|hi|hay|ey|ok|okay|hello)?[\\s,]*(meta|mata|metta|matta|meda|mehta|meta's)\\b[\\s,.!?]*", options: [.caseInsensitive])
+    static func wakeWordOnly(_ words: String) -> Bool {
+        let t = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !t.isEmpty && withoutWakeWord(t).isEmpty && t != withoutWakeWord(t)
+    }
+    /// "Hey Meta, what's the weather" → "What's the weather": the wake word isn't part of the message.
+    static func withoutWakeWord(_ words: String) -> String {
+        let r = NSRange(words.startIndex..., in: words)
+        // Only with the greeting in front: "Meta stock fell" stays as it is.
+        guard let m = wakeWord.firstMatch(in: words, range: r), m.range(at: 1).location != NSNotFound else { return words }
+        let rest = (words as NSString).substring(from: m.range.upperBound)
+        return rest.prefix(1).uppercased() + rest.dropFirst()
     }
 
     /// This press didn't carry the message on after all (the glasses handled it): send the waiting message as it is.

@@ -46,6 +46,18 @@ final class PressTests: XCTestCase {
         return netEvent(EV_FULFILLMENT_REQUEST, ThriftWriter().str(1, interaction).struct(2, mid).done())
     }
 
+    private func heard(_ interaction: String, _ words: String, intent: String) -> Data {
+        let inner = ThriftWriter().str(1, words).done()
+        let mid = ThriftWriter().struct(1, inner).done()
+        return netEvent(EV_FULFILLMENT_REQUEST, ThriftWriter().str(1, interaction).struct(2, mid).str(23, intent).done())
+    }
+
+    /// ev59 with the glasses' own words for what they did.
+    private func closed(_ interaction: String, did words: String) -> Data {
+        let log = ThriftWriter().str(3, words).done()
+        return netEvent(EV_MWA_VOICE_INTERACTION_CLOSE_REQUEST, ThriftWriter().str(1, interaction).struct(2, log).done())
+    }
+
     private func press(_ a: ButtonAssistant, _ mux: DataXConnection, _ steps: [DataXMessage]) async throws {
         for m in steps { try await a.respond(message: m, connection: mux) }
     }
@@ -199,5 +211,59 @@ final class PressTests: XCTestCase {
         XCTAssertFalse(ButtonAssistant.looksCut("Because my hands are freezing", seconds: 7))
         XCTAssertFalse(ButtonAssistant.looksCut("how much money are the ai videos making", seconds: 3))
         XCTAssertFalse(ButtonAssistant.looksCut("Is that what you want to?", seconds: 3))
+    }
+
+    /// "Hey Meta, take a photo": the glasses close the turn with their own words before the mic ends. Nothing to the bot.
+    func testHeyMetaPhotoNotSent() async throws {
+        let (a, mux, box) = make(phones: ["Hela Hi Mata Take a photo"])
+        try await press(a, mux, [msg(MT_STREAM_HEADER, open("p1")), msg(MT_STREAM_AUDIO, audio(seconds: 3)),
+                                 msg(MT_NET_EVENT, closed("p1", did: "hey meta take a photo")), msg(MT_STREAM_END, Data())])
+        try await Task.sleep(nanoseconds: 2_000_000_000)
+        XCTAssertEqual(box.words, [])
+        XCTAssertEqual(box.said, [])
+    }
+
+    /// "Play music": the close comes just after the mic ends, while the phone is still listening. Nothing to the bot.
+    func testHeyMetaMusicNotSent() async throws {
+        let (a, mux, box) = make(phones: ["Camera, play music"])
+        try await press(a, mux, [msg(MT_STREAM_HEADER, open("p1")), msg(MT_STREAM_AUDIO, audio(seconds: 3)), msg(MT_STREAM_END, Data())])
+        try await Task.sleep(nanoseconds: 150_000_000)
+        try await press(a, mux, [msg(MT_NET_EVENT, closed("p1", did: "hey meta play music"))])
+        try await Task.sleep(nanoseconds: 2_000_000_000)
+        XCTAssertEqual(box.words, [])
+    }
+
+    /// "Hey Meta, call Nico": the glasses ask the phone to call. Not sent to the bot; the glasses get a short answer.
+    func testHeyMetaCallNotSent() async throws {
+        let (a, mux, box) = make(phones: ["Hey Maro called Nico"])
+        try await press(a, mux, [msg(MT_STREAM_HEADER, open("p1")), msg(MT_STREAM_AUDIO, audio(seconds: 3)), msg(MT_STREAM_END, Data()),
+                                 msg(MT_NET_EVENT, heard("p1", "hey meta call nico", intent: "IN:CREATE_CALL"))])
+        await waitFor(box)
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        XCTAssertEqual(box.words, [])
+        XCTAssertEqual(box.said, ["Said \"I can't make calls yet.\""])
+    }
+
+    /// A question asked with "Hey Meta" still goes to the bot, without the wake word.
+    func testHeyMetaQuestionSent() async throws {
+        let (a, mux, box) = make(phones: ["Hey Meta, what's the weather in Dubai?"])
+        try await press(a, mux, [msg(MT_STREAM_HEADER, open("p1")), msg(MT_STREAM_AUDIO, audio(seconds: 3)), msg(MT_STREAM_END, Data()),
+                                 msg(MT_NET_EVENT, heard("p1", "hey meta what's the weather in dubai", intent: "IN:GET_WEATHER"))])
+        await waitWords(box, 1)
+        XCTAssertEqual(box.words, ["What's the weather in Dubai?"])
+    }
+
+    func testWakeWord() {
+        XCTAssertEqual(ButtonAssistant.withoutWakeWord("Hey Meta, what's up"), "What's up")
+        XCTAssertEqual(ButtonAssistant.withoutWakeWord("Meta stock fell"), "Meta stock fell")
+        XCTAssertEqual(ButtonAssistant.withoutWakeWord("hey there meta"), "hey there meta")
+        XCTAssertTrue(ButtonAssistant.wakeWordOnly("Hey Meta."))
+        XCTAssertFalse(ButtonAssistant.wakeWordOnly("Hey Meta, call mum"))
+        XCTAssertTrue(ButtonAssistant.isGlassesCommand("IN:CREATE_CALL"))
+        XCTAssertTrue(ButtonAssistant.isGlassesCommand("IN:PLAY_MUSIC"))
+        XCTAssertTrue(ButtonAssistant.isGlassesCommand("IN:TAKE_PHOTO"))
+        XCTAssertFalse(ButtonAssistant.isGlassesCommand("IN:GET_WEATHER"))
+        XCTAssertFalse(ButtonAssistant.isGlassesCommand("IN:CREATE_REMINDER"))
+        XCTAssertFalse(ButtonAssistant.isGlassesCommand(""))
     }
 }

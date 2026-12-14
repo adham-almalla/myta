@@ -4,8 +4,8 @@ import Engine
 import UIKit
 import UserNotifications
 
-/// "Hey Meta, call Nico": the phone's contacts go to the glasses, which find the number there and ask the phone to
-/// call it. iOS lets no app start a call by itself, so Myta puts up a "Call Nico" notification: a tap calls.
+/// "Hey Meta, call Nico": the phone's contacts go to the glasses, which hand the call to Myta with the name. Myta
+/// finds it among the contacts; iOS lets no app start a call by itself, so a "Call Nico" notification does: a tap calls.
 final class PhoneCalls: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
     static let shared = PhoneCalls()
     static let settingKey = "contactsOnGlasses"
@@ -127,6 +127,21 @@ final class PhoneCalls: NSObject, UNUserNotificationCenterDelegate, @unchecked S
 
     // MARK: - Calls
 
+    /// The glasses' call, by name: what to say back.
+    func callByName(_ names: [String], whatsApp: Bool) async -> String {
+        guard Self.enabled else { return "Turn on Call by name in Myta first." }
+        guard Self.allowed else { return "Myta can't see your contacts. Allow them in Settings." }
+        let contacts = readContacts()
+        guard let (c, _) = ContactMatch.best(names, in: contacts.map { ($0, [$0.name] + $0.nicknames) }) else {
+            assistantLog("No contact matches \(names.map { "\"\($0)\"" }.joined(separator: ", "))")
+            return "I couldn't find \(names.last ?? "them") in your contacts."
+        }
+        let number = c.numbers.first { $0.type == 2 }?.number ?? c.numbers[0].number
+        assistantLog("Calling \(c.name) (…\(number.filter(\.isNumber).suffix(4)))")
+        if let problem = await notify(name: c.name, number: number, whatsApp: whatsApp) { return problem }
+        return "Tap your phone to call \(c.name)."
+    }
+
     /// The phone's own call, for the glasses' call-state question.
     func callState() -> CallControl.CallState? {
         let list = calls.calls.filter { !$0.hasEnded }
@@ -141,7 +156,13 @@ final class PhoneCalls: NSObject, UNUserNotificationCenterDelegate, @unchecked S
         guard !number.isEmpty else { return "No number to call" }
         if callState() != nil { return "A call is already under way" }
         let who = lock.withLock { lastSent }.first { $0.numbers.contains { $0.number == number } }?.name ?? number
-        let whatsApp = provider == PROVIDER_WHATSAPP
+        return await notify(name: who, number: number, whatsApp: provider == PROVIDER_WHATSAPP)
+            ?? "Tap the notification on your phone to call"
+    }
+
+    /// Nil when the notification is up.
+    private func notify(name who: String, number: String, whatsApp: Bool) async -> String? {
+        if callState() != nil { return "A call is already under way." }
         let url = whatsApp ? "whatsapp://send?phone=\(number.filter(\.isNumber))" : "tel:\(number)"
         let content = UNMutableNotificationContent()
         content.title = whatsApp ? "WhatsApp \(who)" : "Call \(who)"
@@ -151,8 +172,8 @@ final class PhoneCalls: NSObject, UNUserNotificationCenterDelegate, @unchecked S
         content.userInfo = ["url": url]
         let request = UNNotificationRequest(identifier: "call", content: content, trigger: nil)
         do { try await UNUserNotificationCenter.current().add(request) }
-        catch { return "Couldn't show the call notification" }
-        return "Tap the notification on your phone to call"
+        catch { return "I couldn't show the call notification." }
+        return nil
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {

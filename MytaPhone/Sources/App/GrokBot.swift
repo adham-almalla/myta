@@ -77,7 +77,6 @@ final class GrokBot: ObservableObject {
         UserDefaults.standard.removeObject(forKey: "grokBotTeam")
         signedIn = false
         bots = []
-        StayAwake.settingChanged()
     }
 
     // MARK: Bots

@@ -11,7 +11,9 @@ public final class MicAudio: @unchecked Sendable {
     private var packets: [Data] = []
     private var ended = false
 
-    init(interaction: String) { self.interaction = interaction }
+    /// The wake phrase recording's stream frames its packets as the AudioStreamer does, not as a press does.
+    private let streamer: Bool
+    init(interaction: String, streamer: Bool = false) { self.interaction = interaction; self.streamer = streamer }
 
     var isEnded: Bool { lock.withLock { ended } }
     var packetCount: Int { lock.withLock { packets.count } }
@@ -19,6 +21,7 @@ public final class MicAudio: @unchecked Sendable {
     func end() { lock.withLock { ended = true } }
 
     func hear(_ chunk: Data) {
+        if streamer { let found = packetsOf(chunk); lock.withLock { packets.append(contentsOf: found) }; return }
         let b = [UInt8](chunk)
         func be32(_ i: Int) -> Int { Int(b[i]) << 24 | Int(b[i + 1]) << 16 | Int(b[i + 2]) << 8 | Int(b[i + 3]) }
         var found: [Data] = []
@@ -157,4 +160,38 @@ func opusSamples(_ packet: Data) -> Int {
     default: frames = 2
     }
     return frameUs * frames * 48 / 1000
+}
+
+/// The Opus packets in one AudioStreamer chunk, as Visor reads them: whichever framing reads the chunk to its last
+/// byte — a 4-byte little-endian length per packet, a big-endian one, the 16-byte record of the button's stream —
+/// else one bare packet.
+func packetsOf(_ chunk: Data) -> [Data] {
+    let b = [UInt8](chunk)
+    func lengthPrefixed(little: Bool) -> [Data]? {
+        var out: [Data] = []
+        var i = 0
+        while b.count - i >= 5 {
+            let n = little ? Int(b[i]) | Int(b[i + 1]) << 8 | Int(b[i + 2]) << 16 | Int(b[i + 3]) << 24
+                           : Int(b[i]) << 24 | Int(b[i + 1]) << 16 | Int(b[i + 2]) << 8 | Int(b[i + 3])
+            i += 4
+            guard n > 0, n <= b.count - i else { return nil }
+            out.append(Data(b[i..<(i + n)]))
+            i += n
+        }
+        return i == b.count && !out.isEmpty ? out : nil
+    }
+    func records() -> [Data]? {
+        var out: [Data] = []
+        var i = 0
+        while b.count - i >= 16 {
+            let n = Int(b[i + 8]) << 24 | Int(b[i + 9]) << 16 | Int(b[i + 10]) << 8 | Int(b[i + 11])
+            i += 16
+            guard n > 0, n <= b.count - i else { return nil }
+            out.append(Data(b[i..<(i + n)]))
+            i += n
+        }
+        return i == b.count && !out.isEmpty ? out : nil
+    }
+    if b.isEmpty { return [] }
+    return lengthPrefixed(little: true) ?? lengthPrefixed(little: false) ?? records() ?? [chunk]
 }

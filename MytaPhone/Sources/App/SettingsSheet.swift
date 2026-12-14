@@ -49,11 +49,6 @@ final class GlassesSettingsModel: ObservableObject {
             for await st in stream {
                 if Task.isCancelled { break }
                 if st.readAt != nil {
-                    // Older Myta turned "Hey Meta" off when a bot or button was chosen; turn it back on once.
-                    if !UserDefaults.standard.bool(forKey: "heyMetaRestored"), st.stored["wakeword_enabled"].map(asBool) == false {
-                        UserDefaults.standard.set(true, forKey: "heyMetaRestored")
-                        _ = gs.write("wakeword_enabled", "true")
-                    }
                     // With your own wake phrase on the glasses, newer firmware wakes on it only with Muse switched on.
                     let phrase = !(UserDefaults.standard.string(forKey: WakePhraseView.key) ?? "").isEmpty
                     if phrase, st.stored["hatch_enabled"].map(asBool) != true, st.pending["hatch_enabled"] == nil, !st.kept.contains("hatch_enabled") {
@@ -323,7 +318,6 @@ struct GrokBotSection: View {
     @ObservedObject private var hearing = PhoneHearing.shared
     @ObservedObject private var status = AssistantStatus.shared
     @AppStorage("grokButton") private var button = "touchpad"
-    @AppStorage(StayAwake.settingKey) private var alwaysReady = true
     @AppStorage("sendBothVersions") private var bothVersions = false
     @AppStorage(PhoneCalls.settingKey) private var contactsOn = false
     @AppStorage(WakePhraseView.key) private var wakePhrase = ""
@@ -370,10 +364,6 @@ struct GrokBotSection: View {
                 })) {
                     Text("Glasses").tag(PhoneHearing.Mode.glasses)
                     Text("On phone").tag(PhoneHearing.Mode.phone)
-                }
-                Toggle(isOn: Binding(get: { alwaysReady }, set: { alwaysReady = $0; StayAwake.settingChanged() })) {
-                    Text("Always ready")
-                    Text("Keeps Myta awake for the button. Uses a bit more battery.")
                 }
                 NavigationLink {
                     WakePhraseView(model: model)

@@ -233,15 +233,18 @@ final class PressTests: XCTestCase {
         XCTAssertEqual(box.words, [])
     }
 
-    /// "Hey Meta, call Nico": the glasses ask the phone to call. Not sent to the bot; the glasses get a short answer.
+    /// "Hey Meta, call Nico": the glasses ask the phone to call. Not sent to the bot; the name goes to the call handler.
     func testHeyMetaCallNotSent() async throws {
         let (a, mux, box) = make(phones: ["Hey Maro called Nico"])
+        let asked = NSLockedBox<[String]>([])
+        a.setCallHandler { names, _ in asked.mutate { $0 = names }; return "Tap your phone to call Nico." }
         try await press(a, mux, [msg(MT_STREAM_HEADER, open("p1")), msg(MT_STREAM_AUDIO, audio(seconds: 3)), msg(MT_STREAM_END, Data()),
                                  msg(MT_NET_EVENT, heard("p1", "hey meta call nico", intent: "IN:CREATE_CALL"))])
         await waitFor(box)
         try await Task.sleep(nanoseconds: 1_000_000_000)
         XCTAssertEqual(box.words, [])
-        XCTAssertEqual(box.said, ["Said \"I can't make calls yet.\""])
+        XCTAssertTrue(asked.value.contains("nico"))
+        XCTAssertEqual(box.said, ["Said \"Tap your phone to call Nico.\""])
     }
 
     /// A question asked with "Hey Meta" still goes to the bot, without the wake word.

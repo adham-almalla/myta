@@ -144,3 +144,37 @@ final class NSLockedBox<T>: @unchecked Sendable {
     var value: T { lock.withLock { v } }
     func mutate(_ f: (inout T) -> Void) { lock.withLock { f(&v) } }
 }
+
+final class CallByNameTests: XCTestCase {
+    let book: [(String, [String])] = [("Nico", ["Nico"]), ("Mum", ["Rania Haddad", "Mum"]), ("John", ["John A Smith"]),
+                                      ("Sara", ["Sara"]), ("Mohammed", ["Mohammed Ali"])]
+    func who(_ said: String) -> String? { ContactMatch.best([said], in: book)?.0 }
+
+    func testNames() {
+        XCTAssertEqual(who("nico"), "Nico")
+        XCTAssertEqual(who("niko"), "Nico")
+        XCTAssertEqual(who("mum"), "Mum")
+        XCTAssertEqual(who("john smith"), "John")
+        XCTAssertEqual(who("sarah"), "Sara")
+        XCTAssertEqual(who("muhammad"), "Mohammed")
+        XCTAssertNil(who("bob"))
+        XCTAssertNil(who("hey meta call niko"))
+    }
+
+    func testCalleeFromWords() {
+        XCTAssertEqual(ButtonAssistant.calleeOf("hey meta call niko"), "niko")
+        XCTAssertEqual(ButtonAssistant.calleeOf("Hey Meta, call Nico on WhatsApp."), "nico")
+        XCTAssertEqual(ButtonAssistant.calleeOf("dial john smith please"), "john smith")
+        XCTAssertNil(ButtonAssistant.calleeOf("play music"))
+    }
+
+    func testStreamerFraming() {
+        let a = Data([1, 2, 3]), b = Data([9, 8])
+        // 4-byte little-endian lengths.
+        XCTAssertEqual(packetsOf(Data([3, 0, 0, 0]) + a + Data([2, 0, 0, 0]) + b), [a, b])
+        // Big-endian.
+        XCTAssertEqual(packetsOf(Data([0, 0, 0, 3]) + a + Data([0, 0, 0, 2]) + b), [a, b])
+        // A bare packet.
+        XCTAssertEqual(packetsOf(Data([0x48, 1, 2])), [Data([0x48, 1, 2])])
+    }
+}

@@ -92,7 +92,6 @@ final class MytaModel: ObservableObject {
         guard GrokBot.shared.enabled else { return }
         // Woken by the glasses: stay up long enough to set up the button and catch a press.
         StayAwake.hold(25)
-        StayAwake.glassesConnected()
         if let l = live, l.conn.state.link == .ready { return }
         if quietTask == nil, activeTask == nil, !settingsOpen { assistantLog("Button link is down; reconnecting") }
         quietCheck()
@@ -357,13 +356,13 @@ final class MytaModel: ObservableObject {
                 assistant.setTranscriber(hearOnPhone)
                 assistant.setWarmUp { StayAwake.hold(25); PhoneHearing.warm() }
                 assistant.setBothVersions { UserDefaults.standard.bool(forKey: "sendBothVersions") }
+                assistant.setCallHandler { names, whatsApp in await PhoneCalls.shared.callByName(names, whatsApp: whatsApp) }
                 assistant.setCustomPhrase(UserDefaults.standard.string(forKey: WakePhraseView.key))
                 assistantLog("Glasses connected, setting up the button")
-                StayAwake.glassesConnected()
                 conn.submit { mux in assistant.registerSoon(on: mux) }
             }
             if !ready { assistant.forget() }
-            if wasReady, !ready { lost(); StayAwake.glassesGone() }
+            if wasReady, !ready { lost() }
             wasReady = ready
         }
     }

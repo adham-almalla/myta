@@ -24,6 +24,13 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
     /// Called as the microphone opens, so the transcriber can get ready while the user talks.
     public func setWarmUp(_ w: (@Sendable () -> Void)?) { lock.withLock { warmUp = w } }
     private var bothVersions: @Sendable () -> Bool = { false }
+    private var callHandler: (@Sendable (_ names: [String], _ whatsApp: Bool) async -> String)?
+
+    /// "Hey Meta, call Nico": the glasses hand the call to the phone. `f` gets the names it may be (the glasses'
+    /// understanding first, then the words) and returns what to say.
+    public func setCallHandler(_ f: @escaping @Sendable (_ names: [String], _ whatsApp: Bool) async -> String) {
+        lock.withLock { callHandler = f }
+    }
     /// Whether to add the glasses' own words when they differ from the phone's, for the bot to compare.
     public func setBothVersions(_ f: @escaping @Sendable () -> Bool) { lock.withLock { bothVersions = f } }
 
@@ -67,7 +74,7 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
         /// The glasses carried out a command themselves (ev55, "Hey Meta, take a photo"): not one for the bot.
         var glassesActed = false
         /// A request the glasses understood as one of their own commands (a call, music), not a question: (interaction, intent).
-        var glassesCommand: (interaction: String, intent: String)?
+        var glassesCommand: (interaction: String, intent: String, hints: [String])?
         var segments: [String: (Int, Int, Data)] = [:]
         var mic: MicAudio?
         var closed = Set<String>()
@@ -253,18 +260,21 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
             let woken = text(strct(fields[59])[4]).trimmingCharacters(in: .whitespaces)
             log("Glasses heard \"\(words)\"" + (intent.isEmpty ? "" : " (\(intent))") + (woken.isEmpty ? "" : ", woken by \"\(woken)\""))
             let command = Self.isGlassesCommand(intent) || Self.wakeWordOnly(words)
+            // For a call, the name the glasses understood sits somewhere in their understanding.
+            let hints = intent.uppercased().contains("CALL") ? allText(nlu).filter { $0 != intent } : []
+            if !hints.isEmpty { log("Call details from the glasses: \(hints.prefix(8).joined(separator: " | "))") }
             if let m = l.lock.withLock({ l.mic }), !l.lock.withLock({ l.taken.contains("mic:" + m.interaction) }) {
                 // A press is under way: finishPress picks the words once the microphone closes.
                 l.lock.withLock {
                     l.glassesHeard = (interaction, words)
-                    l.glassesCommand = command ? (interaction, intent) : nil
+                    l.glassesCommand = command ? (interaction, intent, hints) : nil
                     if m.isEnded { l.glassesFinal = true }
                 }
                 return
             }
             guard !interaction.isEmpty, l.lock.withLock({ l.taken.insert(interaction).inserted }) else { return }
             if command {
-                Task { await self.declineCommand(l, interaction: interaction, intent: intent, words: words) }
+                Task { await self.declineCommand(l, interaction: interaction, intent: intent, words: words, hints: hints) }
                 return
             }
             let mic = l.lock.withLock { l.mic }
@@ -386,16 +396,40 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
         let words = l.lock.withLock { l.glassesHeard?.words ?? "" }
         l.lock.withLock { l.glassesHeard = nil; l.glassesFinal = false; l.glassesGaveUp = false; l.glassesCommand = nil }
         await sendClaimed()
-        await declineCommand(l, interaction: c.interaction, intent: c.intent, words: words)
+        await declineCommand(l, interaction: c.interaction, intent: c.intent, words: words, hints: c.hints)
         return true
     }
 
-    private func declineCommand(_ l: Link, interaction: String, intent: String, words: String) async {
+    private func declineCommand(_ l: Link, interaction: String, intent: String, words: String, hints: [String] = []) async {
         if Self.wakeWordOnly(words) || intent == "IN:WAKE_WORD" { log("Just \"Hey Meta\"; nothing to send"); return }
         log("A glasses command (\(intent)); not sent to your bot")
-        let reply = intent.contains("CALL") ? "I can't make calls yet." : "I can't do that one yet."
+        var reply = "I can't do that one yet."
+        if intent.uppercased().contains("CALL") {
+            let named = Self.calleeOf(words)
+            let whatsApp = (intent + " " + words).lowercased().contains("whatsapp")
+            if let handler = lock.withLock({ callHandler }) {
+                reply = await handler(hints + (named.map { [$0] } ?? []), whatsApp)
+            } else {
+                reply = "Turn on Call by name in Myta first."
+            }
+        }
         do { try await speak(l, interaction: interaction, transcript: words, text: reply) }
         catch { log("Couldn't answer on the glasses: \(error)") }
+    }
+
+    /// "hey meta call nico on whatsapp" → "nico".
+    static func calleeOf(_ words: String) -> String? {
+        let w = withoutWakeWord(words).lowercased()
+        guard let re = try? NSRegularExpression(pattern: "\\b(?:call|dial|ring|phone|facetime)\\s+(.+)$"),
+              let m = re.firstMatch(in: w, range: NSRange(w.startIndex..., in: w)),
+              let r = Range(m.range(at: 1), in: w) else { return nil }
+        var name = String(w[r]).trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespaces))
+        for tail in [" on whatsapp", " via whatsapp", " on facetime", " please", " now", " for me", " on mobile", " on his mobile",
+                     " on her mobile", " mobile", " on speaker"] where name.hasSuffix(tail) {
+            name = String(name.dropLast(tail.count))
+        }
+        name = name.trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespaces))
+        return name.isEmpty ? nil : name
     }
 
     /// Intents for the glasses' own features, not questions: calls, music and media, the camera, volume and the like.
@@ -449,7 +483,7 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
     /// One recording on the glasses' microphone, up to `seconds`, as 16 kHz 16-bit mono PCM cut to the voice.
     /// Nil when nothing came or nothing was said.
     public func wakeRecord(seconds: Double = 3) async -> Data? {
-        let t = MicAudio(interaction: "enrolment")
+        let t = MicAudio(interaction: "enrolment", streamer: true)
         lock.withLock { take = t }
         defer { lock.withLock { take = nil } }
         let request = UUID().uuidString.lowercased()
@@ -460,8 +494,14 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
         let end = Date().addingTimeInterval(2)
         while !t.isEnded, Date() < end { try? await Task.sleep(nanoseconds: 50_000_000) }
         let samples = t.samples()
-        log("Wake phrase: recorded \(String(format: "%.1f", Double(samples.count) / 16000)) s in \(t.packetCount) packets")
-        return speechOf(samples)
+        let peak = samples.reduce(Float(0)) { max($0, abs($1)) }
+        log("Wake phrase: recorded \(String(format: "%.1f", Double(samples.count) / 16000)) s in \(t.packetCount) packets, peak "
+            + String(format: "%.2f", peak) + (t.problem.isEmpty ? "" : ", \(t.problem)") + ", first \(t.firstBytes)")
+        if let voice = speechOf(samples) { return voice }
+        // No clear rise above the room: let the glasses judge the whole take rather than throw it away.
+        guard samples.count >= 8000 else { return nil }
+        log("Wake phrase: no clear voice found, sending the whole take")
+        return pcm16(samples[...])
     }
 
     /// The phrase and its recordings; the glasses' answer, or nil after three minutes.
@@ -783,10 +823,28 @@ func speechOf(_ samples: [Float]) -> Data? {
     let loud = max(floor * 4, 300)
     guard let first = levels.firstIndex(where: { $0 > loud }), let last = levels.lastIndex(where: { $0 > loud }) else { return nil }
     let from = max(0, first - 15) * frame, to = min(frames, last + 25) * frame
-    var out = Data(capacity: (to - from) * 2)
-    for v in samples[from..<to] {
+    return pcm16(samples[from..<to])
+}
+
+func pcm16(_ samples: ArraySlice<Float>) -> Data {
+    var out = Data(capacity: samples.count * 2)
+    for v in samples {
         let i = Int16(max(-32768, min(32767, (v * 32768).rounded())))
         withUnsafeBytes(of: i.littleEndian) { out.append(contentsOf: $0) }
     }
     return out
+}
+
+/// Every string inside a parsed Thrift value, in order.
+func allText(_ v: Any?) -> [String] {
+    switch v {
+    case let s as String: return s.isEmpty ? [] : [s]
+    case let d as Data:
+        guard !d.isEmpty, let s = String(data: d, encoding: .utf8), s.unicodeScalars.allSatisfy({ $0.value >= 32 || $0 == "\n" }) else { return [] }
+        return [s]
+    case let m as [Int: Any?]: return m.keys.sorted().flatMap { allText(m[$0] ?? nil) }
+    case let a as [Any?]: return a.flatMap { allText($0) }
+    case let a as [Any]: return a.flatMap { allText($0) }
+    default: return []
+    }
 }

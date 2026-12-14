@@ -93,9 +93,11 @@ final class PhoneHearing: ObservableObject {
         }
     }
 
-    /// The words in [samples] (16 kHz mono), or nil when the phone can't hear them.
+    /// The words in [samples] (16 kHz mono): "" when there are none, nil when phone hearing is off or failed
+    /// (the glasses' words are used then).
     nonisolated static func transcribe(_ samples: [Float]) async -> String? {
-        guard samples.count > 1600 else { assistantLog("Too little audio to hear"); return nil }
+        guard await MainActor.run(body: { shared.mode == .phone }) else { return nil }
+        guard samples.count > 1600 else { assistantLog("Too little audio to hear"); return "" }
         // Not loaded (Myta is in the background): load now and wait rather than miss this note.
         await MainActor.run { shared.busy += 1; shared.unloadTask?.cancel(); if shared.mode == .phone { shared.prepare() } }
         defer { Task { @MainActor in shared.busy -= 1; if UIApplication.shared.applicationState == .background { shared.unloadSoon() } } }

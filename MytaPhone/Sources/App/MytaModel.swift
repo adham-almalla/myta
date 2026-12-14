@@ -341,12 +341,9 @@ final class MytaModel: ObservableObject {
             let ready = st.link == .ready
             if ready, !wasReady, !GrokBot.shared.enabled { assistantLog("No AI bot chosen") }
             if ready, !wasReady, GrokBot.shared.enabled {
-                if PhoneHearing.shared.mode == .phone {
-                    assistant.setTranscriber(hearOnPhone)
-                    assistant.setWarmUp { StayAwake.hold(25); PhoneHearing.warm() }
-                } else {
-                    assistant.setTranscriber(nil)
-                }
+                // Both check the Transcription setting at each press, so changing it needs no reconnect.
+                assistant.setTranscriber(hearOnPhone)
+                assistant.setWarmUp { StayAwake.hold(25); PhoneHearing.warm() }
                 assistantLog("Glasses connected, setting up the button")
                 StayAwake.glassesConnected()
                 conn.submit { mux in assistant.registerSoon(on: mux) }
@@ -440,7 +437,7 @@ final class MytaModel: ObservableObject {
 
     func checkBattery() { quietCheck() }
 
-    /// Settings held its own link to the glasses; once it lets go, connect again so the button works.
+    /// Settings closed: make sure the button's link is up and refresh the battery.
     func settingsClosed() {
         Task { @MainActor in
             for _ in 0..<20 where settingsOpen { try? await Task.sleep(nanoseconds: 100_000_000) }

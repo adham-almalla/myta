@@ -32,14 +32,9 @@ final class GlassesSettingsModel: ObservableObject {
     @Published var loaded = false
     @Published var failed = false
 
-    private let store: IdentityStore
     private var connection: GlassesConnection?
     private var settings: GlassesSettings?
     private var watchTask: Task<Void, Never>?
-
-    init(store: IdentityStore) {
-        self.store = store
-    }
 
     func start() {
         guard connection == nil else { return }
@@ -181,7 +176,7 @@ struct SettingsSheet: View {
     init(store: IdentityStore, busy: Binding<Bool>) {
         self.store = store
         self._busy = busy
-        self._model = StateObject(wrappedValue: GlassesSettingsModel(store: store))
+        self._model = StateObject(wrappedValue: GlassesSettingsModel())
     }
 
     private var groups: [(String, [SettingRowItem])] {

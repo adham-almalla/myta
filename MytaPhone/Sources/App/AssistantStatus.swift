@@ -19,10 +19,13 @@ final class AssistantStatus: ObservableObject {
     }
 
     func add(_ message: String) {
-        line = message
-        at = Date()
+        // The status row shows what happened to the press, not the glasses' chatter.
+        if !["Glasses sent", "Glasses event", "Wake signal", "BLE"].contains(where: message.hasPrefix) {
+            line = message
+            at = Date()
+        }
         lines.append("\(Date().formatted(.iso8601)) \(message)")
-        if lines.count > 400 { lines.removeFirst(lines.count - 400) }
+        if lines.count > 1500 { lines.removeFirst(lines.count - 1500) }
         try? lines.joined(separator: "\n").write(to: file, atomically: true, encoding: .utf8)
     }
 

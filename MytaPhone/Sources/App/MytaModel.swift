@@ -305,20 +305,28 @@ final class MytaModel: ObservableObject {
         )
         let conn = GlassesConnection(store: store, hosts: hosts)
         // Register as the glasses' assistant each time the link comes up, while Grok Bot is on.
-        let watch = Task { @MainActor in
-            var wasReady = false
-            for await st in conn.stateStream() {
-                let ready = st.link == .ready
-                if ready, !wasReady, GrokBot.shared.enabled {
-                    conn.submit { mux in Task { await assistant.register(on: mux) } }
-                }
-                if !ready { assistant.forget() }
-                wasReady = ready
-            }
-        }
+        let watch = Task<Void, Never> { await Self.registerWhenReady(conn, assistant) }
         let made = Live(conn: conn, receiver: receiver, hosts: hosts, assistant: assistant, watch: watch)
         live = made
         return made
+    }
+
+    /// Register as the glasses' assistant each time the link comes up, while the AI bot is on.
+    private static func registerWhenReady(_ conn: GlassesConnection, _ assistant: ButtonAssistant) async {
+        var wasReady = false
+        for await st in conn.stateStream() {
+            let ready = st.link == .ready
+            if ready, !wasReady, GrokBot.shared.enabled {
+                if PhoneHearing.shared.mode == .phone {
+                    assistant.setTranscriber(hearOnPhone)
+                } else {
+                    assistant.setTranscriber(nil)
+                }
+                conn.submit { mux in assistant.registerSoon(on: mux) }
+            }
+            if !ready { assistant.forget() }
+            wasReady = ready
+        }
     }
 
     /// On open, on coming back, or on a tap of the battery chip: connect (or reuse the connection) and read the battery.

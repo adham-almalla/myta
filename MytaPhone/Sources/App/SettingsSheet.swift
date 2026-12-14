@@ -303,6 +303,7 @@ struct SettingRow: View {
 struct GrokBotSection: View {
     @ObservedObject var model: GlassesSettingsModel
     @ObservedObject private var grok = GrokBot.shared
+    @ObservedObject private var hearing = PhoneHearing.shared
     @AppStorage("grokButton") private var button = "touchpad"
 
     private var hasActionButton: Bool {
@@ -310,13 +311,13 @@ struct GrokBotSection: View {
     }
 
     var body: some View {
-        Section("Grok Bot") {
+        Section("AI bot") {
             if !grok.signedIn {
                 Button {
                     grok.signIn()
                 } label: {
                     HStack {
-                        Text("Sign in")
+                        Text("Connect")
                         Spacer()
                         if grok.busy { ProgressView() }
                     }
@@ -339,7 +340,20 @@ struct GrokBotSection: View {
                         Text("Action button hold").tag("hold")
                     }
                 }
-                Button("Sign out", role: .destructive) { grok.signOut() }
+                Picker("Transcription", selection: Binding(get: { hearing.mode }, set: { mode in
+                    hearing.mode = mode
+                    if mode == .phone { hearing.prepare() }
+                })) {
+                    Text("Glasses").tag(PhoneHearing.Mode.glasses)
+                    Text("On phone").tag(PhoneHearing.Mode.phone)
+                }
+                if hearing.mode == .phone, let p = hearing.progress {
+                    ProgressView(value: p)
+                }
+                if hearing.mode == .phone, !hearing.problem.isEmpty, hearing.progress == nil {
+                    Button("Retry download") { hearing.prepare() }
+                }
+                Button("Disconnect", role: .destructive) { grok.signOut() }
             }
             if !grok.problem.isEmpty {
                 Text(grok.problem).font(.caption).foregroundStyle(.red)

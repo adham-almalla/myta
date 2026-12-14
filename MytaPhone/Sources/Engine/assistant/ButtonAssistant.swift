@@ -11,6 +11,10 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
     private let log: @Sendable (String) -> Void
     private let lock = NSLock()
     private var link: Link?
+    /// The phone's own transcription of the glasses' microphone, when chosen; nil uses the glasses' words.
+    private var transcriber: (@Sendable ([Float]) async -> String?)?
+
+    public func setTranscriber(_ t: (@Sendable ([Float]) async -> String?)?) { lock.withLock { transcriber = t } }
 
     public init(log: @escaping @Sendable (String) -> Void = { _ in }, onWords: @escaping @Sendable (String) async -> String) {
         self.onWords = onWords
@@ -29,6 +33,8 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
         var confirmed = Set<String>()
         var taken = Set<String>()
         var segments: [String: (Int, Int, Data)] = [:]
+        var mic: MicAudio?
+        var closed = Set<String>()
         init(mux: DataXConnection) { self.mux = mux }
     }
 
@@ -75,6 +81,11 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
         }
     }
 
+    /// Register without holding up the session loop, which carries the answers registration waits for.
+    public func registerSoon(on mux: DataXConnection) {
+        Task.detached { await self.register(on: mux) }
+    }
+
     public func forget() { lock.withLock { link = nil } }
 
     private func announceSession(_ mux: DataXConnection, _ m0: Int) async throws {
@@ -110,6 +121,16 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
             guard let m0 = l.lock.withLock({ l.m0 }), let env = try? Wire.parse(payload) else { return }
             if env.has(1) { try await l.mux.send(m0, payload: Wire.fieldVarint(1, env.varint(1)), messageType: MT_ENVELOPE_ACK) }
             try await inner(l, Int(env.varint(2)), env.bytes(3))
+        case MT_STREAM_HEADER:
+            // The microphone opens for an interaction: {1 stream id, 2 interaction id}.
+            guard let h = try? Wire.parse(payload) else { return }
+            let mic = MicAudio(interaction: String(decoding: h.bytes(2), as: UTF8.self))
+            l.lock.withLock { l.mic = mic }
+            if lock.withLock({ transcriber }) != nil { Task { await self.unanswered(l, mic) } }
+        case MT_STREAM_AUDIO, 0:
+            l.lock.withLock { l.mic }?.hear(payload)
+        case MT_STREAM_END:
+            l.lock.withLock { l.mic }?.end()
         case MT_NET_EVENT, MT_START_INTERACTION, MT_SEGMENTED_HEADER, MT_SEGMENTED_BUFFER:
             try await inner(l, message.info.messageType, payload)
         default:
@@ -137,22 +158,51 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
         case EV_ACTION_FULFILLMENT_REQUEST:
             let id = text(strct(fields[1])[1])
             try await l.mux.send(m0, payload: netEvent(EV_ACTION_FULFILLMENT_RESPONSE, ThriftWriter().str(1, id).bool(2, true).done()), messageType: MT_NET_EVENT)
+        case EV_MWA_VOICE_INTERACTION_CLOSE_REQUEST:
+            // The glasses ended a turn, maybe one they handled themselves ("volume up").
+            let id = text(fields[1])
+            if !id.isEmpty { l.lock.withLock { _ = l.closed.insert(id) } }
         case EV_FULFILLMENT_REQUEST:
             let interaction = text(fields[1])
             let words = text(strct(strct(fields[2])[1])[1]).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !interaction.isEmpty, l.lock.withLock({ l.taken.insert(interaction).inserted }) else { return }
             l.lock.withLock { l.simplified = (fields[30] as? Bool) != false }
             log("Heard \"\(words)\"")
-            Task { await self.handle(l, interaction: interaction, words: words) }
+            let mic = l.lock.withLock { l.mic }
+            mic.map { m in l.lock.withLock { _ = l.taken.insert("mic:" + m.interaction) } }
+            Task { await self.handle(l, interaction: interaction, words: words, mic: mic) }
         default:
             return
         }
     }
 
-    private func handle(_ l: Link, interaction: String, words: String) async {
+    private func handle(_ l: Link, interaction: String, words: String, mic: MicAudio?) async {
+        var words = words
+        if let mic, let t = lock.withLock({ transcriber }) {
+            // Wait for the microphone to close (it usually has by now), then hear it on the phone.
+            let until = Date().addingTimeInterval(6)
+            while !mic.isEnded && Date() < until { try? await Task.sleep(nanoseconds: 50_000_000) }
+            let started = Date()
+            if let own = await t(mic.samples())?.trimmingCharacters(in: .whitespacesAndNewlines), !own.isEmpty {
+                log("Phone heard \"\(own)\" in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+                words = own
+            }
+        }
         let reply = words.isEmpty ? "I didn't catch that." : await onWords(words)
         do { try await speak(l, interaction: interaction, transcript: words, text: reply) }
         catch { log("Couldn't answer on the glasses: \(error)") }
+    }
+
+    /// The glasses sometimes leave the words to the server and send none: then the phone's own hearing answers.
+    private func unanswered(_ l: Link, _ mic: MicAudio) async {
+        let until = Date().addingTimeInterval(60)
+        while !mic.isEnded && Date() < until { try? await Task.sleep(nanoseconds: 100_000_000) }
+        try? await Task.sleep(nanoseconds: 2_500_000_000)
+        guard mic.packetCount > 0, l.lock.withLock({ l.mic === mic && l.taken.insert("mic:" + mic.interaction).inserted }),
+              !mic.interaction.isEmpty, !l.lock.withLock({ l.closed.contains(mic.interaction) }),
+              l.lock.withLock({ l.taken.insert(mic.interaction).inserted }) else { return }
+        log("No words from the glasses; hearing it on the phone")
+        await handle(l, interaction: mic.interaction, words: "", mic: mic)
     }
 
     private func segment(_ l: Link, _ type: Int, _ blob: Data) async throws {
@@ -241,6 +291,9 @@ let MT_LIVE_MODE_AIR_RESOURCES_UNAVAILABLE = 1038
 let MT_LIVE_MODE_AIR_RESOURCES_AVAILABLE = 1039
 let MT_INIT_STREAM_REQUEST = 5000
 let MT_INIT_STREAM_RESPONSE = 5001
+let MT_STREAM_HEADER = 5002
+let MT_STREAM_AUDIO = 5003
+let MT_STREAM_END = 6000
 let MT_ENVELOPE = 9000
 let MT_ENVELOPE_ACK = 9001
 
@@ -248,6 +301,7 @@ let EV_FINAL_TRANSCRIPTION = 52
 let EV_VOICE_ACTION_RESPONSE = 53
 let EV_ACTION_FULFILLMENT_REQUEST = 55
 let EV_FULFILLMENT_REQUEST = 57
+let EV_MWA_VOICE_INTERACTION_CLOSE_REQUEST = 59
 let EV_MWA_VOICE_INTERACTION_COMPLETE = 60
 let EV_ACTION_FULFILLMENT_RESPONSE = 67
 let EV_START_OF_USER_SPEECH = 71

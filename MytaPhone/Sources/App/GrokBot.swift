@@ -67,7 +67,7 @@ final class GrokBot: ObservableObject {
                 await loadBots()
                 return
             }
-            if !Task.isCancelled { problem = "Sign-in timed out" }
+            if !Task.isCancelled { problem = "Connecting timed out" }
         }
     }
 
@@ -107,7 +107,7 @@ final class GrokBot: ObservableObject {
     /// Send [text] to the chosen bot. Returns what the glasses say.
     nonisolated static func send(_ text: String) async -> String {
         let (botId, token) = await MainActor.run { (GrokBot.shared.botId, Keychain.read("grokbot.token")) }
-        guard let token, !botId.isEmpty else { return "Grok Bot isn't set up" }
+        guard let token, !botId.isEmpty else { return "No bot connected" }
         let body: [String: Any] = [
             "agentId": botId, "messageId": UUID().uuidString.lowercased(), "text": text,
             "sentAtMs": String(Int64(Date().timeIntervalSince1970 * 1000)), "isFork": false, "sessionId": "",
@@ -119,7 +119,7 @@ final class GrokBot: ObservableObject {
             if let r = reply as? [String: Any], r["refusal"] != nil, !(r["refusal"] is NSNull) { return "Not sent" }
             return "Sent"
         } catch HttpFailure.status(let code) where code == 401 {
-            return "Sign in to Grok Bot again"
+            return "Connect your bot again"
         } catch {
             return "Not sent"
         }
@@ -131,9 +131,9 @@ final class GrokBot: ObservableObject {
 
     nonisolated private static func describe(_ error: Error) -> String {
         switch error {
-        case HttpFailure.status(401): return "Sign in again"
-        case HttpFailure.noBox: return "Your Grok Bot computer isn't available"
-        default: return "Couldn't reach Grok Bot"
+        case HttpFailure.status(401): return "Connect again"
+        case HttpFailure.noBox: return "Your bot isn't available"
+        default: return "Couldn't reach your bot"
         }
     }
 

@@ -1,6 +1,6 @@
 import AVFoundation
 import Foundation
-import Opus
+import Copus
 
 /// The glasses' microphone for one press: Opus packets from the s0 stream, decoded to 16 kHz mono floats on demand.
 /// Ported from Visor's GlassesEars: a chunk is repeated records of either `[u32 LE len][u32 LE ms][u32 BE opus len]
@@ -59,15 +59,13 @@ public final class MicAudio: @unchecked Sendable {
     public func samples() -> [Float] {
         let list = lock.withLock { packets }
         guard !list.isEmpty else { return [] }
-        let lib = decodeWithLibopus(list)
-        if !lib.isEmpty { return lib }
-        let out = decode(list, rate: 16000)
-        if !out.isEmpty { return out }
-        // Some decoders only take 48 kHz: decode there and bring it down.
-        let hi = decode(list, rate: 48000)
-        var down = [Float](repeating: 0, count: hi.count / 3)
-        for k in 0..<down.count { down[k] = (hi[3 * k] + hi[3 * k + 1] + hi[3 * k + 2]) / 3 }
-        return down
+        // The glasses' length-prefixed records carry 4 bytes (the encoder's range) before the Opus packet.
+        // Try both ways and keep whichever libopus accepts.
+        let plain = decodeWithLibopus(list, skip: 0)
+        let stripped = decodeWithLibopus(list, skip: 4)
+        let best = stripped.failures <= plain.failures ? stripped : plain
+        problem = best.note
+        return best.samples
     }
 
     /// The packets as they came, each as [u32 BE length][bytes], for checking decoders off the phone.
@@ -82,28 +80,26 @@ public final class MicAudio: @unchecked Sendable {
     }
 
     /// libopus straight to 16 kHz, one decoder for the whole press so it keeps its state between packets.
-    private func decodeWithLibopus(_ list: [Data]) -> [Float] {
-        guard let format = AVAudioFormat(opusPCMFormat: .float32, sampleRate: 16000, channels: 1),
-              let decoder = try? Opus.Decoder(format: format) else {
-            problem = "libopus wouldn't start"
-            return []
+    func decodeWithLibopus(_ list: [Data], skip: Int) -> (samples: [Float], failures: Int, note: String) {
+        var err: Int32 = 0
+        guard let decoder = opus_decoder_create(16000, 1, &err), err == 0 else {
+            return ([], Int.max, "libopus wouldn't start (\(err))")
         }
+        defer { opus_decoder_destroy(decoder) }
         var out: [Float] = []
+        var frame = [Float](repeating: 0, count: 5760)  // 120 ms at 48 kHz, the most one packet can hold
         var failures = 0
-        for packet in list where !packet.isEmpty {
-            do {
-                let buffer = try decoder.decode(packet)
-                if let ch = buffer.floatChannelData, buffer.frameLength > 0 {
-                    out.append(contentsOf: UnsafeBufferPointer(start: ch[0], count: Int(buffer.frameLength)))
+        for packet in list where packet.count > skip {
+            let body = [UInt8](packet.dropFirst(skip))
+            let n = body.withUnsafeBufferPointer { inp in
+                frame.withUnsafeMutableBufferPointer { o in
+                    opus_decode_float(decoder, inp.baseAddress, Int32(inp.count), o.baseAddress!, Int32(o.count), 0)
                 }
-            } catch {
-                failures += 1
-                if failures == 1 { problem = "libopus: \(error)" }
             }
+            if n > 0 { out.append(contentsOf: frame[0..<Int(n)]) } else { failures += 1 }
         }
-        if failures > list.count / 2 { problem = "libopus failed on \(failures) of \(list.count) packets"; return [] }
-        if failures > 0 { problem = "libopus skipped \(failures) of \(list.count) packets" }
-        return out
+        if failures > list.count / 2 { return ([], failures, "libopus failed on \(failures) of \(list.count) packets") }
+        return (out, failures, failures > 0 ? "libopus skipped \(failures) of \(list.count) packets" : "")
     }
 
     private func decode(_ list: [Data], rate: Double) -> [Float] {

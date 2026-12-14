@@ -15,7 +15,7 @@ let package = Package(
     targets: [
         .target(
             name: "Engine",
-            dependencies: [.product(name: "Opus", package: "swift-opus")],
+            dependencies: [.product(name: "Copus", package: "swift-opus")],
             path: "Sources/Engine"
         ),
         .target(

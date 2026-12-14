@@ -24,11 +24,12 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
     /// Called as the microphone opens, so the transcriber can get ready while the user talks.
     public func setWarmUp(_ w: (@Sendable () -> Void)?) { lock.withLock { warmUp = w } }
     private var bothVersions: @Sendable () -> Bool = { false }
-    private var callHandler: (@Sendable (_ names: [String], _ whatsApp: Bool) async -> String)?
+    private var callHandler: (@Sendable (_ names: [String], _ whatsApp: Bool, _ kind: Int?) async -> String)?
 
     /// "Hey Meta, call Nico": the glasses hand the call to the phone. `f` gets the names it may be (the glasses'
-    /// understanding first, then the words) and returns what to say.
-    public func setCallHandler(_ f: @escaping @Sendable (_ names: [String], _ whatsApp: Bool) async -> String) {
+    /// understanding first, then the words), WhatsApp or not, and the number asked for ("at work": 0, home 1,
+    /// mobile 2, nil any), and returns what to say.
+    public func setCallHandler(_ f: @escaping @Sendable (_ names: [String], _ whatsApp: Bool, _ kind: Int?) async -> String) {
         lock.withLock { callHandler = f }
     }
     /// Whether to add the glasses' own words when they differ from the phone's, for the bot to compare.
@@ -408,7 +409,7 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
             let named = Self.calleeOf(words)
             let whatsApp = (intent + " " + words).lowercased().contains("whatsapp")
             if let handler = lock.withLock({ callHandler }) {
-                reply = await handler(hints + (named.map { [$0] } ?? []), whatsApp)
+                reply = await handler(hints + (named.map { [$0] } ?? []), whatsApp, Self.numberKind(words))
             } else {
                 reply = "Turn on Call by name in Myta first."
             }
@@ -424,12 +425,32 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
               let m = re.firstMatch(in: w, range: NSRange(w.startIndex..., in: w)),
               let r = Range(m.range(at: 1), in: w) else { return nil }
         var name = String(w[r]).trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespaces))
-        for tail in [" on whatsapp", " via whatsapp", " on facetime", " please", " now", " for me", " on mobile", " on his mobile",
-                     " on her mobile", " mobile", " on speaker"] where name.hasSuffix(tail) {
-            name = String(name.dropLast(tail.count))
+        // Trailing asides, longest first, until none is left: "nico at work please" → "nico".
+        let tails = [" on whatsapp", " via whatsapp", " on facetime", " please", " now", " for me", " on speaker"]
+            + ["his", "her", "their", "the"].flatMap { p in ["work", "home", "mobile", "cell", "office"].flatMap { k in
+                [" on \(p) \(k) phone", " on \(p) \(k) number", " on \(p) \(k)"] } }
+            + ["work", "home", "mobile", "cell", "office"].flatMap { k in
+                [" at \(k)", " on \(k)", " on \(k) phone", " \(k) phone", " \(k) number", " \(k)"] }
+        var trimmed = true
+        while trimmed {
+            trimmed = false
+            for tail in tails.sorted(by: { $0.count > $1.count }) where name.hasSuffix(tail) && name.count > tail.count {
+                name = String(name.dropLast(tail.count)).trimmingCharacters(in: .whitespaces)
+                trimmed = true
+                break
+            }
         }
         name = name.trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespaces))
         return name.isEmpty ? nil : name
+    }
+
+    /// Which number was asked for: work 0, home 1, mobile 2, nil when none was.
+    static func numberKind(_ words: String) -> Int? {
+        let w = " " + withoutWakeWord(words).lowercased().filter { $0.isLetter || $0 == " " } + " "
+        if w.contains(" work ") || w.contains(" office ") { return 0 }
+        if w.contains(" home ") { return 1 }
+        if w.contains(" mobile ") || w.contains(" cell ") { return 2 }
+        return nil
     }
 
     /// Intents for the glasses' own features, not questions: calls, music and media, the camera, volume and the like.
@@ -497,10 +518,14 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
         let peak = samples.reduce(Float(0)) { max($0, abs($1)) }
         log("Wake phrase: recorded \(String(format: "%.1f", Double(samples.count) / 16000)) s in \(t.packetCount) packets, peak "
             + String(format: "%.2f", peak) + (t.problem.isEmpty ? "" : ", \(t.problem)") + ", first \(t.firstBytes)")
-        if let voice = speechOf(samples) { return voice }
-        // No clear rise above the room: let the glasses judge the whole take rather than throw it away.
-        guard samples.count >= 8000 else { return nil }
-        log("Wake phrase: no clear voice found, sending the whole take")
+        guard samples.count >= 8000 else { log("Wake phrase: too little audio in that take"); return nil }
+        // Cut to the voice, unless that leaves under half a second (a click at the very end, say): then the glasses
+        // judge the whole take rather than have it thrown away.
+        if let voice = speechOf(samples), voice.count >= 16_000 {
+            log("Wake phrase: kept \(String(format: "%.1f", Double(voice.count) / 32000)) s of voice")
+            return voice
+        }
+        log("Wake phrase: no clear voice found, keeping the whole take")
         return pcm16(samples[...])
     }
 
@@ -510,6 +535,7 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
         return await withCheckedContinuation { (c: CheckedContinuation<WakePhraseResult?, Never>) in
             lock.withLock { wakeAnswer?.resume(returning: nil); wakeAnswer = c }
             Task {
+                log("Wake phrase: sending \"\(phrase)\" with \(clips.count) recordings (\(clips.reduce(0) { $0 + $1.count } / 1000) KB)")
                 guard await sendEvent(386, ThriftWriter().str(1, phrase).listOfBinaries(2, clips).str(3, id).done()) else {
                     let w: CheckedContinuation<WakePhraseResult?, Never>? = lock.withLock { defer { wakeAnswer = nil }; return wakeAnswer }
                     w?.resume(returning: nil)

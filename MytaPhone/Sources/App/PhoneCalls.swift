@@ -128,7 +128,7 @@ final class PhoneCalls: NSObject, UNUserNotificationCenterDelegate, @unchecked S
     // MARK: - Calls
 
     /// The glasses' call, by name: what to say back.
-    func callByName(_ names: [String], whatsApp: Bool) async -> String {
+    func callByName(_ names: [String], whatsApp: Bool, kind: Int? = nil) async -> String {
         guard Self.enabled else { return "Turn on Call by name in Myta first." }
         guard Self.allowed else { return "Myta can't see your contacts. Allow them in Settings." }
         let contacts = readContacts()
@@ -136,9 +136,13 @@ final class PhoneCalls: NSObject, UNUserNotificationCenterDelegate, @unchecked S
             assistantLog("No contact matches \(names.map { "\"\($0)\"" }.joined(separator: ", "))")
             return "I couldn't find \(names.last ?? "them") in your contacts."
         }
-        let number = c.numbers.first { $0.type == 2 }?.number ?? c.numbers[0].number
-        assistantLog("Calling \(c.name) (…\(number.filter(\.isNumber).suffix(4)))")
+        // The number asked for, else the mobile, else the first.
+        let asked = kind.flatMap { k in c.numbers.first { $0.type == k } }
+        let number = asked?.number ?? c.numbers.first { $0.type == 2 }?.number ?? c.numbers[0].number
+        let kindName = kind.map { ["work", "home", "mobile"][$0] }
+        assistantLog("Calling \(c.name) (…\(number.filter(\.isNumber).suffix(4)))" + (kindName.map { " for \($0)" } ?? ""))
         if let problem = await notify(name: c.name, number: number, whatsApp: whatsApp) { return problem }
+        if let kindName, asked == nil { return "\(c.name) has no \(kindName) number. Tap your phone to call the other one." }
         return "Tap your phone to call \(c.name)."
     }
 

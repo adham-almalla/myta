@@ -237,7 +237,7 @@ final class PressTests: XCTestCase {
     func testHeyMetaCallNotSent() async throws {
         let (a, mux, box) = make(phones: ["Hey Maro called Nico"])
         let asked = NSLockedBox<[String]>([])
-        a.setCallHandler { names, _ in asked.mutate { $0 = names }; return "Tap your phone to call Nico." }
+        a.setCallHandler { names, _, _ in asked.mutate { $0 = names }; return "Tap your phone to call Nico." }
         try await press(a, mux, [msg(MT_STREAM_HEADER, open("p1")), msg(MT_STREAM_AUDIO, audio(seconds: 3)), msg(MT_STREAM_END, Data()),
                                  msg(MT_NET_EVENT, heard("p1", "hey meta call nico", intent: "IN:CREATE_CALL"))])
         await waitFor(box)

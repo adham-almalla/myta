@@ -166,6 +166,13 @@ final class CallByNameTests: XCTestCase {
         XCTAssertEqual(ButtonAssistant.calleeOf("Hey Meta, call Nico on WhatsApp."), "nico")
         XCTAssertEqual(ButtonAssistant.calleeOf("dial john smith please"), "john smith")
         XCTAssertNil(ButtonAssistant.calleeOf("play music"))
+        XCTAssertEqual(ButtonAssistant.calleeOf("hey meta call nico at work"), "nico")
+        XCTAssertEqual(ButtonAssistant.calleeOf("call nico on his home phone please"), "nico")
+        XCTAssertEqual(ButtonAssistant.calleeOf("call nico mobile"), "nico")
+        XCTAssertEqual(ButtonAssistant.numberKind("hey meta call nico at work"), 0)
+        XCTAssertEqual(ButtonAssistant.numberKind("call nico on his home phone"), 1)
+        XCTAssertEqual(ButtonAssistant.numberKind("call nico mobile"), 2)
+        XCTAssertNil(ButtonAssistant.numberKind("hey meta call nico"))
     }
 
     func testStreamerFraming() {

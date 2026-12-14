@@ -356,7 +356,7 @@ final class MytaModel: ObservableObject {
                 assistant.setTranscriber(hearOnPhone)
                 assistant.setWarmUp { StayAwake.hold(25); PhoneHearing.warm() }
                 assistant.setBothVersions { UserDefaults.standard.bool(forKey: "sendBothVersions") }
-                assistant.setCallHandler { names, whatsApp in await PhoneCalls.shared.callByName(names, whatsApp: whatsApp) }
+                assistant.setCallHandler { names, whatsApp, kind in await PhoneCalls.shared.callByName(names, whatsApp: whatsApp, kind: kind) }
                 assistant.setCustomPhrase(UserDefaults.standard.string(forKey: WakePhraseView.key))
                 assistantLog("Glasses connected, setting up the button")
                 conn.submit { mux in assistant.registerSoon(on: mux) }

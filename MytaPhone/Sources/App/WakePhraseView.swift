@@ -73,7 +73,10 @@ struct WakePhraseView: View {
         .navigationTitle("Wake phrase")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { if !enrolled.isEmpty { phrase = enrolled } }
-        .onDisappear { close() }
+        .onDisappear {
+            if session != nil { assistantLog("Wake phrase: screen closed before the glasses answered") }
+            close()
+        }
         .confirmationDialog("Remove the wake phrase from your glasses?", isPresented: $confirmRemove, titleVisibility: .visible) {
             Button("Remove", role: .destructive) { Task { await remove() } }
         }
@@ -96,15 +99,18 @@ struct WakePhraseView: View {
         step = .recording(n)
         // Under a quarter second is no phrase.
         guard let clip = await assistant.wakeRecord(), clip.count >= 8_000 else {
+            assistantLog("Wake phrase: take \(n + 1) not usable, asked again")
             missed = true
             step = .take(n)
             return
         }
         missed = false
         clips.append(clip)
+        assistantLog("Wake phrase: take \(clips.count) of 3 kept")
         if clips.count < 3 { step = .take(clips.count); return }
         step = .learning
         let result = await assistant.wakeEnroll(phrase, clips: clips)
+        if result == nil { assistantLog("Wake phrase: no answer from the glasses") }
         close()
         if let result, result.success {
             let name = result.wakeword.isEmpty ? phrase : result.wakeword

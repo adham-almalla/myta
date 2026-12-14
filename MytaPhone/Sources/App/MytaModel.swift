@@ -92,6 +92,7 @@ final class MytaModel: ObservableObject {
         guard GrokBot.shared.enabled else { return }
         // Woken by the glasses: stay up long enough to set up the button and catch a press.
         StayAwake.hold(25)
+        StayAwake.glassesConnected()
         if let l = live, l.conn.state.link == .ready { return }
         quietCheck()
     }
@@ -344,10 +345,11 @@ final class MytaModel: ObservableObject {
                     assistant.setTranscriber(nil)
                 }
                 assistantLog("Glasses connected, setting up the button")
+                StayAwake.glassesConnected()
                 conn.submit { mux in assistant.registerSoon(on: mux) }
             }
             if !ready { assistant.forget() }
-            if wasReady, !ready { lost() }
+            if wasReady, !ready { lost(); StayAwake.glassesGone() }
             wasReady = ready
         }
     }

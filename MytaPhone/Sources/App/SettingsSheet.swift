@@ -325,6 +325,7 @@ struct GrokBotSection: View {
     @ObservedObject private var hearing = PhoneHearing.shared
     @ObservedObject private var status = AssistantStatus.shared
     @AppStorage("grokButton") private var button = "touchpad"
+    @AppStorage(StayAwake.settingKey) private var alwaysReady = true
     @State private var confirmDisconnect = false
 
     private var hasActionButton: Bool {
@@ -367,6 +368,10 @@ struct GrokBotSection: View {
                 })) {
                     Text("Glasses").tag(PhoneHearing.Mode.glasses)
                     Text("On phone").tag(PhoneHearing.Mode.phone)
+                }
+                Toggle(isOn: Binding(get: { alwaysReady }, set: { alwaysReady = $0; StayAwake.settingChanged() })) {
+                    Text("Always ready")
+                    Text("Keeps Myta awake for the button. Uses a bit more battery.")
                 }
                 if hearing.mode == .phone, let p = hearing.progress {
                     ProgressView(value: p)

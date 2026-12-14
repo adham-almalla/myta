@@ -32,6 +32,10 @@ final class PhoneHearing: ObservableObject {
         NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { PhoneHearing.shared.unloadSoon() }
         }
+        // Low on memory in the background: let the model go rather than have iOS close Myta.
+        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { PhoneHearing.shared.unloadSoon(after: 0, evenIfAwake: true) }
+        }
     }
 
     private var busy = 0
@@ -45,12 +49,12 @@ final class PhoneHearing: ObservableObject {
         }
     }
 
-    /// In the background, let the model go once it's idle.
-    func unloadSoon() {
+    /// In the background, let the model go once it's idle (kept while Always ready holds Myta awake).
+    func unloadSoon(after seconds: Double = 20, evenIfAwake: Bool = false) {
         unloadTask?.cancel()
         unloadTask = Task {
-            try? await Task.sleep(nanoseconds: 20_000_000_000)
-            guard !Task.isCancelled, busy == 0, loading == nil,
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            guard !Task.isCancelled, busy == 0, loading == nil, evenIfAwake || !StayAwake.awake,
                   UIApplication.shared.applicationState == .background, let m = manager else { return }
             manager = nil
             ready = false
@@ -79,7 +83,7 @@ final class PhoneHearing: ObservableObject {
                     ready = true
                     if UIApplication.shared.applicationState != .active {
                         assistantLog("Phone model loaded in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
-                        unloadSoon()
+                        if !StayAwake.awake { unloadSoon() }
                     }
                     return
                 } catch {

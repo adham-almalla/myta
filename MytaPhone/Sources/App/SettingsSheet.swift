@@ -408,6 +408,8 @@ struct GrokBotSection: View {
         // "Hey Meta" off, but the glasses' assistant itself on: the button needs it.
         model.set("wakeword_enabled", value: "false")
         model.set("assistant_enabled", value: "true")
+        // No second listen after the reply: one press, one note.
+        model.set("assistant_follow_up_enabled", value: "false")
         let key = button == "press" ? "assignable_action_button_short_press_mapping"
             : button == "hold" ? "assignable_action_button_long_press_mapping" : nil
         if let key, value(key) != "2" { model.set(key, value: "2") }

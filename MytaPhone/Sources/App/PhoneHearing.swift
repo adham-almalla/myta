@@ -53,9 +53,18 @@ final class PhoneHearing: ObservableObject {
 
     /// The words in [samples] (16 kHz mono), or nil when the phone can't hear them.
     nonisolated static func transcribe(_ samples: [Float]) async -> String? {
-        guard samples.count > 1600 else { return nil }
-        guard let m = await MainActor.run(body: { shared.mode == .phone ? shared.manager : nil }) else { return nil }
-        return try? await m.transcribe(samples)
+        guard samples.count > 1600 else { assistantLog("Too little audio to hear"); return nil }
+        // Still loading (Myta was just woken by the glasses): wait for it rather than miss this note.
+        if let pending = await MainActor.run(body: { shared.manager == nil ? shared.loading : nil }) {
+            assistantLog("Waiting for the phone model to load")
+            await pending.value
+        }
+        guard let m = await MainActor.run(body: { shared.mode == .phone ? shared.manager : nil }) else {
+            assistantLog("Phone model isn't loaded yet; using the glasses' words")
+            await MainActor.run { if shared.manager == nil { shared.prepare() } }
+            return nil
+        }
+        do { return try await m.transcribe(samples) } catch { assistantLog("Phone hearing failed: \(error)"); return nil }
     }
 }
 

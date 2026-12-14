@@ -95,6 +95,7 @@ final class GlassesWaker: NSObject, CBCentralManagerDelegate {
 final class MytaAppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         GlassesWaker.registerRefresh()
+        _ = PhoneHearing.shared // starts loading the phone model now, before the first press
         let model = MytaModel.shared
         GlassesWaker.shared.onGlasses = { [weak model] in model?.glassesNearby() }
         GlassesWaker.shared.start()

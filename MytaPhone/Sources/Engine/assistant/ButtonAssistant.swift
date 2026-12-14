@@ -32,6 +32,8 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
         var s0Answered = false
         var confirmed = Set<String>()
         var taken = Set<String>()
+        /// The glasses' own words for the latest turn (ev57), for the phone-hearing path to fall back on.
+        var glassesHeard: (interaction: String, words: String)?
         var segments: [String: (Int, Int, Data)] = [:]
         var mic: MicAudio?
         var closed = Set<String>()
@@ -132,7 +134,7 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
             guard let h = try? Wire.parse(payload) else { return }
             let mic = MicAudio(interaction: String(decoding: h.bytes(2), as: UTF8.self))
             log("Microphone open")
-            l.lock.withLock { l.mic = mic }
+            l.lock.withLock { l.mic = mic; l.glassesHeard = nil }
             if lock.withLock({ transcriber }) != nil { Task { await self.unanswered(l, mic) } }
         case MT_STREAM_AUDIO, 0:
             l.lock.withLock { l.mic }?.hear(payload)
@@ -174,9 +176,14 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
         case EV_FULFILLMENT_REQUEST:
             let interaction = text(fields[1])
             let words = text(strct(strct(fields[2])[1])[1]).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !interaction.isEmpty, l.lock.withLock({ l.taken.insert(interaction).inserted }) else { return }
             l.lock.withLock { l.simplified = (fields[30] as? Bool) != false }
-            log("Heard \"\(words)\"")
+            log("Glasses heard \"\(words)\"")
+            if lock.withLock({ transcriber }) != nil, let m = l.lock.withLock({ l.mic }), !l.lock.withLock({ l.taken.contains("mic:" + m.interaction) }) {
+                // The phone is hearing this turn; it will use these words if its own come back empty.
+                l.lock.withLock { l.glassesHeard = (interaction, words) }
+                return
+            }
+            guard !interaction.isEmpty, l.lock.withLock({ l.taken.insert(interaction).inserted }) else { return }
             let mic = l.lock.withLock { l.mic }
             mic.map { m in l.lock.withLock { _ = l.taken.insert("mic:" + m.interaction) } }
             Task { await self.handle(l, interaction: interaction, words: words, mic: mic) }
@@ -186,32 +193,36 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
     }
 
     private func handle(_ l: Link, interaction: String, words: String, mic: MicAudio?) async {
-        var words = words
-        if let mic, let t = lock.withLock({ transcriber }) {
-            // Wait for the microphone to close (it usually has by now), then hear it on the phone.
-            let until = Date().addingTimeInterval(6)
-            while !mic.isEnded && Date() < until { try? await Task.sleep(nanoseconds: 50_000_000) }
-            let started = Date()
-            if let own = await t(mic.samples())?.trimmingCharacters(in: .whitespacesAndNewlines), !own.isEmpty {
-                log("Phone heard \"\(own)\" in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
-                words = own
-            }
-        }
         let reply = words.isEmpty ? "I didn't catch that." : await onWords(words)
         do { try await speak(l, interaction: interaction, transcript: words, text: reply) }
         catch { log("Couldn't answer on the glasses: \(error)") }
     }
 
-    /// The glasses sometimes leave the words to the server and send none: then the phone's own hearing answers.
+    /// Phone hearing: as soon as the microphone closes, transcribe on the phone. If that comes back empty, use the
+    /// glasses' own words (they can take a few seconds), and only then give up.
     private func unanswered(_ l: Link, _ mic: MicAudio) async {
         let until = Date().addingTimeInterval(60)
-        while !mic.isEnded && Date() < until { try? await Task.sleep(nanoseconds: 100_000_000) }
-        try? await Task.sleep(nanoseconds: 2_500_000_000)
-        guard mic.packetCount > 0, l.lock.withLock({ l.mic === mic && l.taken.insert("mic:" + mic.interaction).inserted }),
-              !mic.interaction.isEmpty, !l.lock.withLock({ l.closed.contains(mic.interaction) }),
-              l.lock.withLock({ l.taken.insert(mic.interaction).inserted }) else { return }
-        log("No words from the glasses; hearing it on the phone")
-        await handle(l, interaction: mic.interaction, words: "", mic: mic)
+        while !mic.isEnded && Date() < until { try? await Task.sleep(nanoseconds: 50_000_000) }
+        guard let t = lock.withLock({ transcriber }) else { return }
+        let samples = mic.samples()
+        log("Microphone closed: \(mic.packetCount) packets, \(String(format: "%.1f", Double(samples.count) / 16000)) s of audio")
+        let started = Date()
+        let own = (await t(samples))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !own.isEmpty { log("Phone heard \"\(own)\" in \(Int(Date().timeIntervalSince(started) * 1000)) ms") }
+        var words = own
+        var interaction = mic.interaction
+        if words.isEmpty {
+            let wait = Date().addingTimeInterval(8)
+            while l.lock.withLock({ l.glassesHeard }) == nil && Date() < wait { try? await Task.sleep(nanoseconds: 100_000_000) }
+            if let g = l.lock.withLock({ l.glassesHeard }) { words = g.words; if !g.interaction.isEmpty { interaction = g.interaction } }
+        } else if let g = l.lock.withLock({ l.glassesHeard }), !g.interaction.isEmpty {
+            interaction = g.interaction
+        }
+        guard !interaction.isEmpty,
+              l.lock.withLock({ l.taken.insert("mic:" + mic.interaction).inserted && l.taken.insert(interaction).inserted })
+        else { return }
+        l.lock.withLock { l.glassesHeard = nil }
+        await handle(l, interaction: interaction, words: words, mic: nil)
     }
 
     private func segment(_ l: Link, _ type: Int, _ blob: Data) async throws {

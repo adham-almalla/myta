@@ -1,61 +1,32 @@
 import SwiftUI
 
-/// Myta's glasses mark as one shape: bold wayfarer frames (lenses cut out) under three signal waves.
+/// Your drawing as one shape: smooth curves through the traced outline, lenses cut out.
 struct GlassesShape: Shape {
     func path(in rect: CGRect) -> Path {
-        // Design space: x 25...735, y 110...555.
-        let w: CGFloat = 710, h: CGFloat = 445
-        let s = min(rect.width / w, rect.height / h)
-        let ox = rect.minX + (rect.width - w * s) / 2 - 25 * s
-        let oy = rect.minY + (rect.height - h * s) / 2 - 110 * s
-        func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: ox + x * s, y: oy + y * s) }
-        func m(_ x: CGFloat) -> CGFloat { 760 - x }
-
-        /// A closed polygon with each corner rounded by its own radius.
-        func rounded(_ pts: [(CGFloat, CGFloat, CGFloat)]) -> Path {
-            var path = Path()
-            let a = pts[pts.count - 1], b = pts[0]
-            path.move(to: p((a.0 + b.0) / 2, (a.1 + b.1) / 2))
-            for i in pts.indices {
-                let c = pts[i], n = pts[(i + 1) % pts.count]
-                path.addArc(tangent1End: p(c.0, c.1), tangent2End: p(n.0, n.1), radius: c.2 * s)
+        let a = GLASSES_ASPECT
+        let w = min(rect.width, rect.height * a), h = w / a
+        let ox = rect.minX + (rect.width - w) / 2, oy = rect.minY + (rect.height - h) / 2
+        func smooth(_ flat: [CGFloat]) -> Path {
+            let pts = stride(from: 0, to: flat.count, by: 2).map { CGPoint(x: ox + flat[$0] * w, y: oy + flat[$0 + 1] * h) }
+            var p = Path()
+            let n = pts.count
+            guard n > 2 else { return p }
+            p.move(to: pts[0])
+            // Closed Catmull-Rom spline through every traced point.
+            for i in 0..<n {
+                let p0 = pts[(i - 1 + n) % n], p1 = pts[i], p2 = pts[(i + 1) % n], p3 = pts[(i + 2) % n]
+                let c1 = CGPoint(x: p1.x + (p2.x - p0.x) / 6, y: p1.y + (p2.y - p0.y) / 6)
+                let c2 = CGPoint(x: p2.x - (p3.x - p1.x) / 6, y: p2.y - (p3.y - p1.y) / 6)
+                p.addCurve(to: p2, control1: c1, control2: c2)
             }
-            path.closeSubpath()
-            return path
+            p.closeSubpath()
+            return p
         }
-
-        let leftOuter = rounded([(40, 335, 10), (352, 335, 20), (330, 548, 90), (80, 548, 95)])
-        let leftInner = rounded([(92, 352, 12), (322, 352, 16), (304, 520, 70), (108, 520, 74)])
-        let rightOuter = rounded([(m(352), 335, 20), (m(40), 335, 10), (m(80), 548, 95), (m(330), 548, 90)])
-        let rightInner = rounded([(m(322), 352, 16), (m(92), 352, 12), (m(108), 520, 74), (m(304), 520, 70)])
-
-        // Brow: one smooth arch across the top, with the hinge ends sticking out.
-        var brow = Path()
-        brow.move(to: p(30, 342))
-        brow.addCurve(to: p(380, 304), control1: p(110, 312), control2: p(250, 302))
-        brow.addCurve(to: p(730, 342), control1: p(510, 302), control2: p(650, 312))
-        brow.addLine(to: p(732, 366))
-        brow.addLine(to: p(28, 366))
-        brow.closeSubpath()
-
-        // Bridge: arches up between the lenses.
-        var bridge = Path()
-        bridge.move(to: p(340, 330))
-        bridge.addLine(to: p(420, 330))
-        bridge.addLine(to: p(416, 400))
-        bridge.addQuadCurve(to: p(344, 400), control: p(380, 352))
-        bridge.closeSubpath()
-
-        var frame = leftOuter.union(rightOuter).union(brow).union(bridge)
-        frame = frame.subtracting(leftInner).subtracting(rightInner)
-
-        // Three waves above the bridge.
-        for r in [CGFloat(38), 86, 136] {
-            var arc = Path()
-            arc.addArc(center: p(380, 272), radius: r * s, startAngle: .degrees(-148), endAngle: .degrees(-32), clockwise: false)
-            frame = frame.union(arc.strokedPath(StrokeStyle(lineWidth: 20 * s, lineCap: .round)))
+        var solid = Path(), holes = Path()
+        for (hole, flat) in GLASSES_CONTOURS {
+            if hole { holes = holes.union(smooth(flat)) } else { solid = solid.union(smooth(flat)) }
         }
-        return frame
+        return solid.subtracting(holes)
     }
 }
 
@@ -66,7 +37,7 @@ struct GlassesMark: View {
     var body: some View {
         GlassesShape()
             .fill(color)
-            .aspectRatio(710 / 445, contentMode: .fit)
+            .aspectRatio(GLASSES_ASPECT, contentMode: .fit)
             .accessibilityLabel("Glasses")
     }
 }
@@ -78,7 +49,7 @@ struct GlassGlassesMark: View {
         ZStack {
             body3D(shape)
         }
-        .aspectRatio(710 / 445, contentMode: .fit)
+        .aspectRatio(GLASSES_ASPECT, contentMode: .fit)
         .accessibilityLabel("Glasses")
     }
 

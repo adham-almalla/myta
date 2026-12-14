@@ -8,9 +8,14 @@ let package = Package(
         .library(name: "Engine", targets: ["Engine"]),
         .library(name: "Develop", targets: ["Develop"]),
     ],
+    dependencies: [
+        // libopus, the reference Opus decoder (Apple's turned the glasses' microphone into noise). User approved 2026-12-14.
+        .package(url: "https://github.com/alta/swift-opus", revision: "6f3cb6bd3ffed1fe5f06d00a962d5c191a50daf8"),
+    ],
     targets: [
         .target(
             name: "Engine",
+            dependencies: [.product(name: "Opus", package: "swift-opus")],
             path: "Sources/Engine"
         ),
         .target(

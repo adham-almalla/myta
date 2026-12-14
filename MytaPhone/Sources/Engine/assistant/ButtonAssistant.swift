@@ -11,6 +11,8 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
     private let log: @Sendable (String) -> Void
     /// The last press's audio (16 kHz mono), so it can be shared and listened to.
     nonisolated(unsafe) public static var lastAudio: [Float] = []
+    /// The last press's packets before decoding, for sharing.
+    nonisolated(unsafe) public static var lastPackets = Data()
     private let lock = NSLock()
     private var link: Link?
     /// The phone's own transcription of the glasses' microphone, when chosen; nil uses the glasses' words.
@@ -214,7 +216,9 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
             let peak = samples.reduce(0) { max($0, abs($1)) }
             log(String(format: "Audio level %.3f, peak %.2f", rms, peak))
             ButtonAssistant.lastAudio = samples
+            if !mic.problem.isEmpty { log("Decoder note: \(mic.problem)") }
         }
+        ButtonAssistant.lastPackets = mic.rawPackets()
         let started = Date()
         let own = (await t(samples))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !own.isEmpty { log("Phone heard \"\(own)\" in \(Int(Date().timeIntervalSince(started) * 1000)) ms") }

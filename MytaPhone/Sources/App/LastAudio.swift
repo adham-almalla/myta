@@ -19,3 +19,12 @@ func lastAudioFile() -> URL? {
     try? wav.write(to: url)
     return url
 }
+
+/// The last press's raw packets, for checking decoders on a computer.
+func lastPacketsFile() -> URL? {
+    let d = ButtonAssistant.lastPackets
+    guard !d.isEmpty else { return nil }
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("last-press-raw.bin")
+    try? d.write(to: url)
+    return url
+}

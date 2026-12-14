@@ -388,6 +388,9 @@ struct GrokBotSection: View {
                 if status.at != nil, let audio = lastAudioFile() {
                     ShareLink("Share last recording", item: audio)
                 }
+                if status.at != nil, let raw = lastPacketsFile() {
+                    ShareLink("Share raw audio", item: raw)
+                }
                 Button("Disconnect", role: .destructive) { confirmDisconnect = true }
                     .confirmationDialog("Disconnect your AI bot?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
                         Button("Disconnect", role: .destructive) { grok.signOut() }

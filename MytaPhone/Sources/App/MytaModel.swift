@@ -90,6 +90,8 @@ final class MytaModel: ObservableObject {
     /// The glasses connected while Myta may be in the background: take the link and register the button.
     func glassesNearby() {
         guard GrokBot.shared.enabled else { return }
+        // Woken by the glasses: stay up long enough to set up the button and catch a press.
+        StayAwake.hold(25)
         if let l = live, l.conn.state.link == .ready { return }
         quietCheck()
     }
@@ -337,7 +339,7 @@ final class MytaModel: ObservableObject {
             if ready, !wasReady, GrokBot.shared.enabled {
                 if PhoneHearing.shared.mode == .phone {
                     assistant.setTranscriber(hearOnPhone)
-                    assistant.setWarmUp { PhoneHearing.warm() }
+                    assistant.setWarmUp { StayAwake.hold(25); PhoneHearing.warm() }
                 } else {
                     assistant.setTranscriber(nil)
                 }

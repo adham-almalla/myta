@@ -206,6 +206,7 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
         guard let t = lock.withLock({ transcriber }) else { return }
         let samples = mic.samples()
         log("Microphone closed: \(mic.packetCount) packets, \(String(format: "%.1f", Double(samples.count) / 16000)) s of audio")
+        if samples.isEmpty { log("Couldn't decode the audio: \(mic.problem); first packet \(mic.firstBytes)") }
         let started = Date()
         let own = (await t(samples))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !own.isEmpty { log("Phone heard \"\(own)\" in \(Int(Date().timeIntervalSince(started) * 1000)) ms") }

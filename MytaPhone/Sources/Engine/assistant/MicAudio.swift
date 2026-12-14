@@ -44,40 +44,65 @@ public final class MicAudio: @unchecked Sendable {
         lock.withLock { packets.append(contentsOf: found) }
     }
 
-    /// Everything heard so far, as 16 kHz mono samples.
+    /// What went wrong decoding, for the log.
+    public private(set) var problem = ""
+
+    /// The first packet's opening bytes, for the log.
+    public var firstBytes: String {
+        guard let p = lock.withLock({ packets.first }) else { return "none" }
+        return p.prefix(6).map { String(format: "%02x", $0) }.joined(separator: " ") + " (\(p.count) bytes)"
+    }
+
+    /// Everything heard so far, as 16 kHz mono samples. Decoded straight to 16 kHz (the glasses send wideband voice),
+    /// one packet per call, so one odd packet can't sink the rest.
     public func samples() -> [Float] {
         let list = lock.withLock { packets }
-        guard !list.isEmpty,
-              let opus = AVAudioFormat(settings: [AVFormatIDKey: kAudioFormatOpus, AVSampleRateKey: 48000, AVNumberOfChannelsKey: 1]),
-              let pcm = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000, channels: 1, interleaved: false),
-              let converter = AVAudioConverter(from: opus, to: pcm) else { return [] }
-        let total = list.reduce(0) { $0 + opusSamples($1) }
-        guard let output = AVAudioPCMBuffer(pcmFormat: pcm, frameCapacity: AVAudioFrameCount(total + 9600)) else { return [] }
-        var next = 0
-        var error: NSError?
-        // One pass over every packet, then end of stream, so the decoder hands over all it holds.
-        _ = converter.convert(to: output, error: &error) { _, status in
-            while next < list.count {
-                let packet = list[next]
-                next += 1
-                guard !packet.isEmpty else { continue }
+        guard !list.isEmpty else { return [] }
+        let out = decode(list, rate: 16000)
+        if !out.isEmpty { return out }
+        // Some decoders only take 48 kHz: decode there and bring it down.
+        let hi = decode(list, rate: 48000)
+        var down = [Float](repeating: 0, count: hi.count / 3)
+        for k in 0..<down.count { down[k] = (hi[3 * k] + hi[3 * k + 1] + hi[3 * k + 2]) / 3 }
+        return down
+    }
+
+    private func decode(_ list: [Data], rate: Double) -> [Float] {
+        guard let opus = AVAudioFormat(settings: [AVFormatIDKey: kAudioFormatOpus, AVSampleRateKey: rate, AVNumberOfChannelsKey: 1]),
+              let pcm = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false),
+              let converter = AVAudioConverter(from: opus, to: pcm) else {
+            problem = "no Opus decoder at \(Int(rate)) Hz"
+            return []
+        }
+        var out: [Float] = []
+        var failures = 0
+        for (index, packet) in list.enumerated() where !packet.isEmpty {
+            let frames = AVAudioFrameCount(max(opusSamples(packet), 960) * Int(rate) / 48000 + 64)
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: pcm, frameCapacity: frames) else { continue }
+            var given = false
+            var error: NSError?
+            let status = converter.convert(to: buffer, error: &error) { _, inputStatus in
+                if given { inputStatus.pointee = index == list.count - 1 ? .endOfStream : .noDataNow; return nil }
+                given = true
                 let input = AVAudioCompressedBuffer(format: opus, packetCapacity: 1, maximumPacketSize: packet.count)
                 packet.withUnsafeBytes { input.data.copyMemory(from: $0.baseAddress!, byteCount: packet.count) }
                 input.byteLength = UInt32(packet.count)
                 input.packetCount = 1
                 input.packetDescriptions?.pointee = AudioStreamPacketDescription(
                     mStartOffset: 0, mVariableFramesInPacket: 0, mDataByteSize: UInt32(packet.count))
-                status.pointee = .haveData
+                inputStatus.pointee = .haveData
                 return input
             }
-            status.pointee = .endOfStream
-            return nil
+            if status == .error || error != nil {
+                failures += 1
+                if problem.isEmpty || failures == 1 { problem = "\(Int(rate)) Hz: \(error?.localizedDescription ?? "status \(status.rawValue)")" }
+                continue
+            }
+            if let ch = buffer.floatChannelData, buffer.frameLength > 0 {
+                out.append(contentsOf: UnsafeBufferPointer(start: ch[0], count: Int(buffer.frameLength)))
+            }
         }
-        guard error == nil, let ch = output.floatChannelData else { return [] }
-        let out48 = Array(UnsafeBufferPointer(start: ch[0], count: Int(output.frameLength)))
-        // 48 kHz to 16 kHz: the mean of each three.
-        var out = [Float](repeating: 0, count: out48.count / 3)
-        for k in 0..<out.count { out[k] = (out48[3 * k] + out48[3 * k + 1] + out48[3 * k + 2]) / 3 }
+        if out.isEmpty, problem.isEmpty { problem = "\(Int(rate)) Hz: decoder gave no audio (\(failures) failed)" }
         return out
     }
 }

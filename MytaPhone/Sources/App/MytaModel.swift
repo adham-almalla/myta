@@ -315,14 +315,18 @@ final class MytaModel: ObservableObject {
         // The assistant button: what you say goes to Grok Bot, and the glasses say "Sent".
         let assistant = ButtonAssistant(log: assistantLog, onWords: sendToBot)
         let drive = RlDriveResponder()
+        // "Hey Meta, call Nico": the glasses ask for the call here.
+        let calls = CallControl(log: assistantLog,
+                                place: { await PhoneCalls.shared.place(provider: $0, callee: $1) },
+                                state: { PhoneCalls.shared.callState() })
         let hosts = RealSessionHostFactory(
             transports: IOSTransportFactory(store: store),
-            responders: [SVC_AIRSHIP: receiver, SVC_RLDRIVE: drive, SVC_ASSISTANT: assistant]
+            responders: [SVC_AIRSHIP: receiver, SVC_RLDRIVE: drive, SVC_ASSISTANT: assistant, SVC_CALLS: calls]
         )
         let conn = GlassesConnection(store: store, hosts: hosts)
         // Register as the glasses' assistant each time the link comes up, while Grok Bot is on.
         let watch = Task<Void, Never> { [weak self] in
-            await Self.registerWhenReady(conn, assistant) { [weak self] in
+            await Self.registerWhenReady(conn, assistant, drive) { [weak self] in
                 // The glasses went away: the battery shown is no longer true.
                 guard let self, self.activeTask == nil else { return }
                 self.battery = nil
@@ -335,10 +339,18 @@ final class MytaModel: ObservableObject {
     }
 
     /// Register as the glasses' assistant each time the link comes up, while the AI bot is on.
-    private static func registerWhenReady(_ conn: GlassesConnection, _ assistant: ButtonAssistant, lost: @escaping () -> Void) async {
+    private static func registerWhenReady(_ conn: GlassesConnection, _ assistant: ButtonAssistant, _ drive: RlDriveResponder,
+                                          lost: @escaping () -> Void) async {
         var wasReady = false
         for await st in conn.stateStream() {
             let ready = st.link == .ready
+            // The phone's contacts, for the glasses to call by name.
+            if ready, !wasReady {
+                PhoneCalls.shared.attach(drive: drive) { payload in
+                    conn.submit { try await $0.sendOnService(SVC_RLDRIVE, messageType: MT_SYNC_MESSAGE, payload: payload) }
+                }
+            }
+            if !ready, wasReady { PhoneCalls.shared.detach() }
             if ready, !wasReady, !GrokBot.shared.enabled { assistantLog("No AI bot chosen") }
             if ready, !wasReady, GrokBot.shared.enabled {
                 // Both check the Transcription setting at each press, so changing it needs no reconnect.

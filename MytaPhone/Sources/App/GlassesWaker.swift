@@ -143,6 +143,7 @@ final class MytaAppDelegate: NSObject, UIApplicationDelegate {
             assistantLog("Phone is low on memory")
         }
         _ = PhoneHearing.shared // loads the phone model now if Myta was opened
+        _ = PhoneCalls.shared // handles a tap on a call notification, even one that launched Myta
         let model = MytaModel.shared
         GlassesWaker.shared.onGlasses = { [weak model] in model?.glassesNearby() }
         GlassesWaker.shared.start()

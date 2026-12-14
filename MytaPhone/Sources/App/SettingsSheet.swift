@@ -320,6 +320,8 @@ struct GrokBotSection: View {
     @AppStorage("grokButton") private var button = "touchpad"
     @AppStorage(StayAwake.settingKey) private var alwaysReady = true
     @AppStorage("sendBothVersions") private var bothVersions = false
+    @AppStorage(PhoneCalls.settingKey) private var contactsOn = false
+    @State private var contactsRefused = false
     @State private var confirmDisconnect = false
 
     private var hasActionButton: Bool {
@@ -366,6 +368,22 @@ struct GrokBotSection: View {
                 Toggle(isOn: Binding(get: { alwaysReady }, set: { alwaysReady = $0; StayAwake.settingChanged() })) {
                     Text("Always ready")
                     Text("Keeps Myta awake for the button. Uses a bit more battery.")
+                }
+                Toggle(isOn: Binding(get: { contactsOn }, set: { on in
+                    if !on { contactsOn = false; PhoneCalls.shared.turnOff(); return }
+                    Task {
+                        let ok = await PhoneCalls.shared.turnOn()
+                        contactsOn = ok
+                        contactsRefused = !ok
+                    }
+                })) {
+                    Text("Call by name")
+                    Text("Copies your contacts to the glasses so “Hey Meta, call…” works.")
+                }
+                if contactsRefused {
+                    Button("Allow Contacts in Settings") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                    }
                 }
                 if hearing.mode == .phone {
                     Toggle(isOn: $bothVersions) {

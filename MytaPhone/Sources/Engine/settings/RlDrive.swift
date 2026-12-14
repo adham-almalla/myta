@@ -184,11 +184,21 @@ public final class RlDriveResponder: Responder, @unchecked Sendable {
 
     public init() {}
 
+    private var routes: [String: @Sendable (SyncReply, DataXConnection) async -> Void] = [:]
+
+    /// Replies to `requestId` go to `handler` instead of the settings' one, until `unroute`.
+    public func route(_ requestId: String, _ handler: @escaping @Sendable (SyncReply, DataXConnection) async -> Void) {
+        lock.withLock { routes[requestId] = handler }
+    }
+    public func unroute(_ requestId: String) { _ = lock.withLock { routes.removeValue(forKey: requestId) } }
+
     public func respond(message: DataXMessage, connection: DataXConnection) async throws {
         if message.info.messageType != MT_SYNC_MESSAGE { return }
         guard let whole = try assemble(message.payload) else { return }
+        let reply = try decodeSync(whole)
+        if let r = lock.withLock({ routes[reply.requestId] }) { return await r(reply, connection) }
         let h = handler
-        try await h?(try decodeSync(whole), connection)
+        try await h?(reply, connection)
     }
 
     private func assemble(_ payload: Data) throws -> Data? {

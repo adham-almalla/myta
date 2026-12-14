@@ -14,11 +14,23 @@ final class PressTests: XCTestCase {
         var said: [String] = []
     }
 
-    private func make(phone: String?) -> (ButtonAssistant, DataXConnection, Box) {
+    private func make(phone: String?) -> (ButtonAssistant, DataXConnection, Box) { make(phones: [phone]) }
+
+    private func make(phones: [String?], both: Bool = false) -> (ButtonAssistant, DataXConnection, Box) {
         let box = Box()
+        let queue = Box()
         let a = ButtonAssistant(log: { m in if m.hasPrefix("Said") { box.lock.withLock { box.said.append(m) } } },
                                 onWords: { w in box.lock.withLock { box.words.append(w) }; return "Sent" })
-        a.setTranscriber { _ in phone }
+        let answers = phones
+        a.setTranscriber { _ in
+            queue.lock.withLock {
+                let i = queue.words.count
+                queue.words.append("")
+                return answers[min(i, answers.count - 1)]
+            }
+        }
+        a.setBothVersions { both }
+        a.continueWindow = 0.6
         let mux = DataXConnection(link: NullLink(), registry: ChannelRegistry())
         a.attachForTesting(mux)
         return (a, mux, box)
@@ -99,5 +111,93 @@ final class PressTests: XCTestCase {
         await waitFor(box, 1.5)
         XCTAssertTrue(box.words.isEmpty)
         XCTAssertTrue(box.said.isEmpty)
+    }
+
+    private func audio(seconds: Double) -> Data {
+        var d = Data()
+        for _ in 0..<Int(seconds * 50) { d += Data([0, 0, 0, 5, 0, 0, 0, 0, 0x48]) }
+        return d
+    }
+
+    private func open(_ i: String) -> Data { Wire.fieldBytes(1, Data("s\(i)".utf8)) + Wire.fieldBytes(2, Data(i.utf8)) }
+
+    private func waitWords(_ box: Box, _ n: Int, _ seconds: Double = 4) async {
+        let until = Date().addingTimeInterval(seconds)
+        while box.lock.withLock({ box.words.count < n }) && Date() < until { try? await Task.sleep(nanoseconds: 20_000_000) }
+    }
+
+    /// Cut at the glasses' 20 s limit: "Go on", then the next press's words join the first.
+    func testLimitCutJoinsNextPress() async throws {
+        let (a, mux, box) = make(phones: ["By the way I ordered the X2D and", "remind me twice a day."])
+        try await press(a, mux, [msg(MT_STREAM_HEADER, open("p1")), msg(MT_STREAM_AUDIO, audio(seconds: 20)), msg(MT_STREAM_END, Data())])
+        await waitFor(box)
+        XCTAssertEqual(box.said, ["Said \"Go on\""])
+        XCTAssertTrue(box.words.isEmpty)
+        try await press(a, mux, [msg(MT_STREAM_HEADER, open("p2")), msg(MT_STREAM_AUDIO, audio(seconds: 2)), msg(MT_STREAM_END, Data())])
+        await waitWords(box, 1)
+        XCTAssertEqual(box.words, ["By the way I ordered the X2D and remind me twice a day."])
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        XCTAssertEqual(box.words.count, 1, "the timer must not send it again")
+    }
+
+    /// Cut mid-sentence by a pause ("within"), and no second press: sent on its own once the window passes.
+    func testUnfinishedSendsAfterWindow() async throws {
+        let (a, mux, box) = make(phones: ["If it isn't shipped within"])
+        try await press(a, mux, [msg(MT_STREAM_HEADER, open("p1")), msg(MT_STREAM_AUDIO, audio(seconds: 3)), msg(MT_STREAM_END, Data())])
+        await waitFor(box)
+        XCTAssertEqual(box.said, ["Said \"Go on\""])
+        await waitWords(box, 1)
+        XCTAssertEqual(box.words, ["If it isn't shipped within"])
+    }
+
+    /// A finished sentence, even without a full stop, is sent at once.
+    func testFinishedSentenceSendsNow() async throws {
+        let (a, mux, box) = make(phones: ["Because my hands are freezing"])
+        try await press(a, mux, [msg(MT_STREAM_HEADER, open("p1")), msg(MT_STREAM_AUDIO, audio(seconds: 3)), msg(MT_STREAM_END, Data())])
+        await waitFor(box)
+        XCTAssertEqual(box.said, ["Said \"Sent\""])
+        XCTAssertEqual(box.words, ["Because my hands are freezing"])
+    }
+
+    /// Both versions on: the glasses' words are added when they differ, and left out when they match.
+    func testBothVersions() async throws {
+        let (a, mux, box) = make(phones: ["Sorry, I'm not uh delivered before my flight.", "How much money are the AI videos making?"], both: true)
+        try await press(a, mux, [msg(MT_STREAM_HEADER, open("p1")), msg(MT_STREAM_AUDIO, audio(seconds: 3)), msg(MT_STREAM_END, Data()),
+                                 msg(MT_NET_EVENT, heard("p1", "sorry i meant delivered before my flight"))])
+        await waitWords(box, 1)
+        try await press(a, mux, [msg(MT_STREAM_HEADER, open("p2")), msg(MT_STREAM_AUDIO, audio(seconds: 3)), msg(MT_STREAM_END, Data()),
+                                 msg(MT_NET_EVENT, heard("p2", "how much money are the ai videos making"))])
+        await waitWords(box, 2)
+        XCTAssertEqual(box.words, ["Sorry, I'm not uh delivered before my flight.\n(glasses heard: sorry i meant delivered before my flight)",
+                                   "How much money are the AI videos making?"])
+    }
+
+    /// Both versions off (the default): only the phone's words.
+    func testBothVersionsOff() async throws {
+        let (a, mux, box) = make(phones: ["Sorry, I'm not uh delivered before my flight."])
+        try await press(a, mux, [msg(MT_STREAM_HEADER, open("p1")), msg(MT_STREAM_AUDIO, audio(seconds: 3)), msg(MT_STREAM_END, Data()),
+                                 msg(MT_NET_EVENT, heard("p1", "sorry i meant delivered before my flight"))])
+        await waitWords(box, 1)
+        XCTAssertEqual(box.words, ["Sorry, I'm not uh delivered before my flight."])
+    }
+
+    /// After "Go on", a "Hey Meta, take a photo" the glasses do themselves still lets the waiting message go out.
+    func testGlassesCommandAfterGoOnSendsWaitingMessage() async throws {
+        let (a, mux, box) = make(phones: ["Remind me to call", "Take a photo."])
+        try await press(a, mux, [msg(MT_STREAM_HEADER, open("p1")), msg(MT_STREAM_AUDIO, audio(seconds: 3)), msg(MT_STREAM_END, Data())])
+        await waitFor(box)
+        let action = netEvent(EV_ACTION_FULFILLMENT_REQUEST, ThriftWriter().struct(1, ThriftWriter().str(1, "a1").done()).done())
+        try await press(a, mux, [msg(MT_STREAM_HEADER, open("p2")), msg(MT_STREAM_AUDIO, audio(seconds: 1)), msg(MT_STREAM_END, Data()), msg(MT_NET_EVENT, action)])
+        await waitWords(box, 1)
+        XCTAssertEqual(box.words, ["Remind me to call"])
+    }
+
+    func testLooksCut() {
+        XCTAssertTrue(ButtonAssistant.looksCut("so I can like uh", seconds: 5))
+        XCTAssertTrue(ButtonAssistant.looksCut("If it isn't shipped within", seconds: 5))
+        XCTAssertTrue(ButtonAssistant.looksCut("Anything at all.", seconds: 20))
+        XCTAssertFalse(ButtonAssistant.looksCut("Because my hands are freezing", seconds: 7))
+        XCTAssertFalse(ButtonAssistant.looksCut("how much money are the ai videos making", seconds: 3))
+        XCTAssertFalse(ButtonAssistant.looksCut("Is that what you want to?", seconds: 3))
     }
 }

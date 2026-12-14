@@ -319,6 +319,7 @@ struct GrokBotSection: View {
     @ObservedObject private var status = AssistantStatus.shared
     @AppStorage("grokButton") private var button = "touchpad"
     @AppStorage(StayAwake.settingKey) private var alwaysReady = true
+    @AppStorage("sendBothVersions") private var bothVersions = false
     @State private var confirmDisconnect = false
 
     private var hasActionButton: Bool {
@@ -365,6 +366,12 @@ struct GrokBotSection: View {
                 Toggle(isOn: Binding(get: { alwaysReady }, set: { alwaysReady = $0; StayAwake.settingChanged() })) {
                     Text("Always ready")
                     Text("Keeps Myta awake for the button. Uses a bit more battery.")
+                }
+                if hearing.mode == .phone {
+                    Toggle(isOn: $bothVersions) {
+                        Text("Send both versions")
+                        Text("Adds what the glasses heard when it differs, so your bot can compare.")
+                    }
                 }
                 if hearing.mode == .phone, let p = hearing.progress {
                     ProgressView(value: p)

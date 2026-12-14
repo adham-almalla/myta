@@ -23,6 +23,23 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
     private var warmUp: (@Sendable () -> Void)?
     /// Called as the microphone opens, so the transcriber can get ready while the user talks.
     public func setWarmUp(_ w: (@Sendable () -> Void)?) { lock.withLock { warmUp = w } }
+    private var bothVersions: @Sendable () -> Bool = { false }
+    /// Whether to add the glasses' own words when they differ from the phone's, for the bot to compare.
+    public func setBothVersions(_ f: @escaping @Sendable () -> Bool) { lock.withLock { bothVersions = f } }
+
+    /// A message the glasses cut off, waiting for the next press to carry on. One at a time, across presses.
+    private struct Pending {
+        var parts: [(main: String, glasses: String)]
+        var deadline: Date
+        var claimed = false
+        let id = UUID()
+    }
+    private var pending: Pending?
+    /// How long after "Go on" a press still carries the message on.
+    var continueWindow: TimeInterval = 10
+    /// The glasses stop the microphone at 20 seconds, wherever you are.
+    static let glassesLimit = 19.5
+    static let maxParts = 5
 
     public init(log: @escaping @Sendable (String) -> Void = { _ in }, onWords: @escaping @Sendable (String) async -> String) {
         self.onWords = onWords
@@ -159,6 +176,10 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
             let mic = MicAudio(interaction: String(decoding: h.bytes(2), as: UTF8.self))
             log("Microphone open")
             lock.withLock { warmUp }?()
+            // A press soon after "Go on" carries the cut-off message on.
+            lock.withLock {
+                if var p = pending, !p.claimed, Date() < p.deadline.addingTimeInterval(3) { p.claimed = true; pending = p }
+            }
             l.lock.withLock { l.mic = mic; l.glassesHeard = nil; l.glassesFinal = false; l.glassesGaveUp = false; l.glassesActed = false }
             Task { await self.finishPress(l, mic) }
         case MT_STREAM_AUDIO, 0:
@@ -253,6 +274,7 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
         if l.lock.withLock({ l.glassesActed }) {
             l.lock.withLock { _ = l.taken.insert("mic:" + mic.interaction) }
             log("The glasses did that themselves")
+            await sendClaimed()
             return
         }
         var own = ""
@@ -264,9 +286,10 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
                 log(own.isEmpty ? "Phone heard nothing in \(ms) ms" : "Phone heard \"\(own)\" in \(ms) ms")
             }
         }
-        if own.isEmpty {
+        let both = lock.withLock { bothVersions }()
+        if own.isEmpty || both {
             // The glasses' full words come a moment after the microphone closes; an early guess may already be here.
-            let wait = Date().addingTimeInterval(8)
+            let wait = Date().addingTimeInterval(own.isEmpty ? 8 : 2)
             while Date() < wait {
                 let (final, gaveUp) = l.lock.withLock { (l.glassesFinal, l.glassesGaveUp) }
                 if final || gaveUp { break }
@@ -278,11 +301,90 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
         let interaction = (g?.interaction).flatMap { $0.isEmpty ? nil : $0 } ?? mic.interaction
         guard !l.lock.withLock({ l.glassesActed }), !interaction.isEmpty,
               l.lock.withLock({ l.taken.insert("mic:" + mic.interaction).inserted && l.taken.insert(interaction).inserted })
-        else { return }
+        else { return await sendClaimed() }
         l.lock.withLock { l.glassesHeard = nil; l.glassesFinal = false; l.glassesGaveUp = false }
         if own.isEmpty, !words.isEmpty { log("Using the glasses' words") }
-        await handle(l, interaction: interaction, words: words, mic: nil)
+
+        // Carry on a message the glasses cut off, if this press came in time.
+        var parts: [(main: String, glasses: String)] = []
+        let earlier: Pending? = lock.withLock {
+            guard let p = pending, p.claimed else { return nil }
+            pending = nil
+            return p
+        }
+        if let earlier { parts = earlier.parts; log("Carrying on the message") }
+        if !words.isEmpty { parts.append((words, g?.words ?? "")) }
+        guard !parts.isEmpty else { return await handle(l, interaction: interaction, words: "", mic: nil) }
+
+        let seconds = Double(samples.count) / 16000
+        if !words.isEmpty, parts.count < Self.maxParts, Self.looksCut(words, seconds: seconds) {
+            let p = Pending(parts: parts, deadline: Date().addingTimeInterval(continueWindow + 2))
+            lock.withLock { pending = p }
+            lock.withLock { warmUp }?() // stay awake for the next press
+            log(seconds >= Self.glassesLimit ? "Cut off at the glasses' 20 s limit; press again to go on" : "Sounds unfinished; press again to go on")
+            do { try await speak(l, interaction: interaction, transcript: words, text: "Go on") }
+            catch { log("Couldn't answer on the glasses: \(error)") }
+            Task { await self.sendIfNotCarriedOn(p.id) }
+            return
+        }
+        let message = compose(parts, both: both)
+        let reply = await onWords(message)
+        do { try await speak(l, interaction: interaction, transcript: words.isEmpty ? message : words, text: reply) }
+        catch { log("Couldn't answer on the glasses: \(error)") }
     }
+
+    /// This press didn't carry the message on after all (the glasses handled it): send the waiting message as it is.
+    private func sendClaimed() async {
+        let p: Pending? = lock.withLock {
+            guard let p = pending, p.claimed else { return nil }
+            pending = nil
+            return p
+        }
+        if let p { _ = await onWords(compose(p.parts, both: lock.withLock { bothVersions }())) }
+    }
+
+    /// No press came after "Go on": send what there is.
+    private func sendIfNotCarriedOn(_ id: UUID) async {
+        guard let deadline = lock.withLock({ pending?.id == id ? pending?.deadline : nil }) else { return }
+        while Date() < deadline { try? await Task.sleep(nanoseconds: 200_000_000) }
+        // Woken late (iOS paused Myta)? A press may be on its way in: give it a moment to claim the message.
+        if Date().timeIntervalSince(deadline) > 3 { try? await Task.sleep(nanoseconds: 1_500_000_000) }
+        let p: Pending? = lock.withLock {
+            guard let p = pending, p.id == id, !p.claimed else { return nil }
+            pending = nil
+            return p
+        }
+        guard let p else { return }
+        log("No more after \"Go on\"; sending")
+        _ = await onWords(compose(p.parts, both: lock.withLock { bothVersions }()))
+    }
+
+    /// The parts as one message; with both versions on, the glasses' words underneath when they differ.
+    func compose(_ parts: [(main: String, glasses: String)], both: Bool) -> String {
+        let main = parts.map(\.main).joined(separator: " ")
+        guard both else { return main }
+        let glasses = parts.map { $0.glasses.isEmpty ? $0.main : $0.glasses }.joined(separator: " ")
+        func plain(_ t: String) -> String {
+            t.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted)
+                .filter { !$0.isEmpty && !["uh", "um", "er", "ah"].contains($0) }.joined(separator: " ")
+        }
+        guard parts.contains(where: { !$0.glasses.isEmpty }), plain(main) != plain(glasses) else { return main }
+        return main + "\n(glasses heard: \(glasses))"
+    }
+
+    /// Cut off by the glasses: at their 20 s limit, or mid-sentence, ending on a word nothing ends on.
+    static func looksCut(_ words: String, seconds: Double) -> Bool {
+        if seconds >= glassesLimit { return true }
+        let t = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let last = t.last, ".?!".contains(last) { return false }
+        let lastWord = t.lowercased().components(separatedBy: CharacterSet.letters.inverted).last { !$0.isEmpty } ?? ""
+        return danglingWords.contains(lastWord)
+    }
+    static let danglingWords: Set<String> = [
+        "a", "an", "the", "to", "of", "for", "in", "on", "at", "by", "with", "within", "without", "from", "into", "about",
+        "and", "or", "but", "so", "because", "if", "than", "when", "while", "whether",
+        "my", "your", "his", "our", "their", "uh", "um", "like", "can", "could", "would", "should",
+    ]
 
     private func segment(_ l: Link, _ type: Int, _ blob: Data) async throws {
         guard let f = try? Wire.parse(blob) else { return }

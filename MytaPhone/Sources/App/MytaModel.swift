@@ -344,6 +344,7 @@ final class MytaModel: ObservableObject {
                 // Both check the Transcription setting at each press, so changing it needs no reconnect.
                 assistant.setTranscriber(hearOnPhone)
                 assistant.setWarmUp { StayAwake.hold(25); PhoneHearing.warm() }
+                assistant.setBothVersions { UserDefaults.standard.bool(forKey: "sendBothVersions") }
                 assistantLog("Glasses connected, setting up the button")
                 StayAwake.glassesConnected()
                 conn.submit { mux in assistant.registerSoon(on: mux) }

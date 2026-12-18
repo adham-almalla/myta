@@ -64,7 +64,7 @@ trap 'kill $BRIDGE_PID 2>/dev/null || true' EXIT
 echo "Waiting for the glasses over Bluetooth (log: $DATA/bridge.log)"
 for _ in $(seq 1 60); do
   grep -q "ready: psm" "$DATA/bridge.log" && break
-  kill -0 $BRIDGE_PID 2>/dev/null || { cat "$DATA/bridge.log"; exit 1; }
+  kill -0 $BRIDGE_PID 2>/dev/null || { cat "$DATA/bridge.log"; grep -h "pairing failed" "$DATA/bridge.log" | sed 's/^\[bridge\] /error: /' | tail -1; exit 1; }
   sleep 0.5
 done
 grep -q "ready: psm" "$DATA/bridge.log" || echo "Not reached yet; trying anyway. Take the glasses out of the case."
@@ -78,3 +78,7 @@ JVM_PID=$!
 trap 'kill $JVM_PID $BRIDGE_PID 2>/dev/null || true' EXIT
 trap 'exit 143' TERM INT
 wait $JVM_PID
+status=$?
+# The bridge gave up on a broken pairing: say so, rather than only "did not connect".
+grep -h "pairing failed" "$DATA/bridge.log" | sed 's/^\[bridge\] /error: /' | tail -1
+exit $status

@@ -255,6 +255,9 @@ final class Model: ObservableObject {
 
     /// The command's errors name commands; the window has buttons instead.
     private func plain(_ text: String) -> String {
+        if text.contains("pairing failed") {
+            return "Your Mac and glasses need pairing again. In System Settings > Bluetooth, forget Meta Glasses, then try again."
+        }
         if text.hasPrefix("the glasses did not connect") {
             return "Couldn't reach your glasses. Take them out of the case, unfold them, keep them near the Mac and try again."
         }

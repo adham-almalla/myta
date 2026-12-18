@@ -178,6 +178,10 @@ final class Server: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     private var listener: NWListener?
     private var waiting: [Pipe] = []
     private var current: Pipe?
+    /// When the LE link last came up, and recent drops: a link that keeps falling over is a failed pairing,
+    /// and reconnecting at once would make macOS ask for a pairing code again and again.
+    private var upAt: Date?
+    private var quickDrops: [Date] = []
 
     init(target: UUID, port: UInt16) {
         self.target = target
@@ -223,19 +227,49 @@ final class Server: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     }
 
     func centralManager(_ central: CBCentralManager, didConnect p: CBPeripheral) {
+        upAt = Date()
         log("LE link up")
         p.discoverServices([metaService])
     }
 
     func centralManager(_ central: CBCentralManager, didFailToConnect p: CBPeripheral, error: Error?) {
-        log("connect failed: \(error?.localizedDescription ?? "?"); retrying")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { central.connect(p, options: nil) }
+        log("connect failed: \(error?.localizedDescription ?? "?")")
+        dropped(p, error)
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral p: CBPeripheral, error: Error?) {
-        log("LE link down: \(error?.localizedDescription ?? "no reason"); holding again")
+        log("LE link down: \(error?.localizedDescription ?? "no reason")")
         current?.close("LE link dropped")
-        central.connect(p, options: nil)
+        dropped(p, error)
+    }
+
+    /// Hold again, slower each time the link fails quickly; give up when the pairing is the problem.
+    private func dropped(_ p: CBPeripheral, _ error: Error?) {
+        let now = Date()
+        if upAt.map({ now.timeIntervalSince($0) < 10 }) ?? true { quickDrops.append(now) }
+        quickDrops.removeAll { now.timeIntervalSince($0) > 120 }
+        upAt = nil
+        if pairingFailed(error) || quickDrops.count >= 4 {
+            central.cancelPeripheralConnection(p)
+            log("pairing failed: the Mac and the glasses no longer trust each other. In System Settings > Bluetooth, forget Meta Glasses, then try again")
+            exit(3)
+        }
+        let wait = min(30, pow(2, Double(quickDrops.count)))
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+            guard let self, p.state == .disconnected else { return }
+            self.central.connect(p, options: nil)
+        }
+    }
+
+    private func pairingFailed(_ error: Error?) -> Bool {
+        guard let error = error as NSError? else { return false }
+        if error.domain == CBErrorDomain {
+            return [CBError.peerRemovedPairingInformation.rawValue, CBError.encryptionTimedOut.rawValue].contains(error.code)
+        }
+        if error.domain == CBATTErrorDomain {
+            return [CBATTError.insufficientAuthentication.rawValue, CBATTError.insufficientEncryption.rawValue].contains(error.code)
+        }
+        return false
     }
 
     func peripheral(_ p: CBPeripheral, didDiscoverServices error: Error?) {
@@ -257,6 +291,7 @@ final class Server: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
 
     func peripheral(_ p: CBPeripheral, didUpdateValueFor c: CBCharacteristic, error: Error?) {
         if let error { log("PSM read failed: \(error.localizedDescription)") }
+        if pairingFailed(error) { dropped(p, error); return }
         ready(c.value.flatMap(parsePsm) ?? defaultPsm)
     }
 

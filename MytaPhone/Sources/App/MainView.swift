@@ -117,6 +117,9 @@ struct MainView: View {
 
             Menu {
                 Button("Restore ownership\u{2026}") { showRestorePicker = true }
+                if model.demo {
+                    Button("Leave demo") { model.leaveDemo() }
+                }
             } label: {
                 roundIcon("key.fill")
             }

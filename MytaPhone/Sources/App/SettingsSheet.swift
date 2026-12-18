@@ -35,8 +35,15 @@ final class GlassesSettingsModel: ObservableObject {
     private var connection: GlassesConnection?
     private var settings: GlassesSettings?
     private var watchTask: Task<Void, Never>?
+    /// Try without glasses: the glasses' defaults, changed here only.
+    private var demoState: (catalogue: [String: SettingInfo], specs: [String: SettingSpec], stored: [String: String])?
 
     func start() {
+        if MytaModel.shared.demo {
+            if demoState == nil { demoState = (loadCatalogue(), loadSpecs(), [:]) }
+            showDemo()
+            return
+        }
         guard connection == nil else { return }
         let (conn, drive) = MytaModel.shared.settingsLink()
         let gs = GlassesSettings(connection: conn, drive: drive)
@@ -54,7 +61,7 @@ final class GlassesSettingsModel: ObservableObject {
                     if phrase, st.stored["hatch_enabled"].map(asBool) != true, st.pending["hatch_enabled"] == nil, !st.kept.contains("hatch_enabled") {
                         _ = gs.writeQuietly("hatch_enabled", "true")
                     }
-                    self.items = Self.describe(settings: gs, state: st)
+                    self.items = Self.describe(catalogue: gs.catalogue, specs: gs.specs, state: st)
                     self.loaded = true
                     self.status = st.problem
                 } else if st.reading {
@@ -74,15 +81,26 @@ final class GlassesSettingsModel: ObservableObject {
     }
 
     func toggle(_ key: String, on: Bool) {
-        guard let settings else { return }
-        let spec = settings.specs[key]
-        let info = settings.catalogue[key]
-        let bit = on != (spec?.invert == true)
-        settings.write(key, info?.kind == .int ? (bit ? "1" : "0") : (bit ? "true" : "false"))
+        let specs = settings?.specs ?? demoState?.specs
+        let catalogue = settings?.catalogue ?? demoState?.catalogue
+        let bit = on != (specs?[key]?.invert == true)
+        set(key, value: catalogue?[key]?.kind == .int ? (bit ? "1" : "0") : (bit ? "true" : "false"))
     }
 
     func set(_ key: String, value: String) {
+        if demoState != nil {
+            demoState?.stored[key] = value
+            showDemo()
+            return
+        }
         settings?.write(key, value)
+    }
+
+    private func showDemo() {
+        guard let d = demoState else { return }
+        items = Self.describe(catalogue: d.catalogue, specs: d.specs, state: SettingsState(stored: d.stored, readAt: 1))
+        loaded = true
+        status = ""
     }
 
     static func doesNothing(_ note: String?) -> Bool {
@@ -91,10 +109,10 @@ final class GlassesSettingsModel: ObservableObject {
             || n.contains("stored on the glasses only") || n.contains("has no effect")
     }
 
-    private static func describe(settings: GlassesSettings, state: SettingsState) -> [SettingRowItem] {
+    private static func describe(catalogue: [String: SettingInfo], specs: [String: SettingSpec], state: SettingsState) -> [SettingRowItem] {
         let product = state.product
-        let shown = settings.specs.values
-            .filter { $0.userFacing && $0.offeredOn(product) && settings.catalogue[itKey($0)]?.writable == true }
+        let shown = specs.values
+            .filter { $0.userFacing && $0.offeredOn(product) && catalogue[itKey($0)]?.writable == true }
             .sorted {
                 let g0 = GROUPS.firstIndex(of: $0.group) ?? GROUPS.count
                 let g1 = GROUPS.firstIndex(of: $1.group) ?? GROUPS.count
@@ -106,7 +124,7 @@ final class GlassesSettingsModel: ObservableObject {
         for spec in shown {
             // A switch the glasses never read is noise; so is a second row with the same name.
             if Self.doesNothing(spec.note) { continue }
-            let info = settings.catalogue[spec.key]
+            let info = catalogue[spec.key]
             guard let value = state.pending[spec.key] ?? state.stored[spec.key] ?? info?.default else { continue }
             let pending = state.pending[spec.key] != nil
             let kept = state.kept.contains(spec.key)
@@ -365,10 +383,12 @@ struct GrokBotSection: View {
                     Text("Glasses").tag(PhoneHearing.Mode.glasses)
                     Text("On phone").tag(PhoneHearing.Mode.phone)
                 }
-                NavigationLink {
-                    WakePhraseView(model: model)
-                } label: {
-                    LabeledContent("Wake phrase", value: wakePhrase.isEmpty ? "Off" : wakePhrase)
+                if !MytaModel.shared.demo {
+                    NavigationLink {
+                        WakePhraseView(model: model)
+                    } label: {
+                        LabeledContent("Wake phrase", value: wakePhrase.isEmpty ? "Off" : wakePhrase)
+                    }
                 }
                 Toggle(isOn: Binding(get: { contactsOn }, set: { on in
                     if !on { contactsOn = false; PhoneCalls.shared.turnOff(); return }

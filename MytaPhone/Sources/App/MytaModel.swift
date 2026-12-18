@@ -57,6 +57,10 @@ final class MytaModel: ObservableObject {
     }
     @Published var settingsOpen = false
     @Published var showWelcome: Bool
+    /// Try without glasses: sample imports and settings, for App Review and the curious.
+    @Published var demo = UserDefaults.standard.bool(forKey: "demoMode") {
+        didSet { UserDefaults.standard.set(demo, forKey: "demoMode") }
+    }
     /// The quiet check on open: nil when idle, else what to show in the battery chip.
     @Published var glassesStatus: String?
 
@@ -75,7 +79,7 @@ final class MytaModel: ObservableObject {
     let rawDir: URL
     let indexFile: URL
 
-    private var activeTask: Task<Void, Never>?
+    var activeTask: Task<Void, Never>?
     private var toImport = 0
     private var savedCount = 0
     private var receivedCount = 0
@@ -89,7 +93,7 @@ final class MytaModel: ObservableObject {
 
     /// The glasses connected while Myta may be in the background: take the link and register the button.
     func glassesNearby() {
-        guard GrokBot.shared.enabled else { return }
+        guard GrokBot.shared.enabled, !demo else { return }
         // Woken by the glasses: stay up long enough to set up the button and catch a press.
         StayAwake.hold(25)
         if let l = live, l.conn.state.link == .ready { return }
@@ -115,7 +119,7 @@ final class MytaModel: ObservableObject {
 
         let identityStore = IdentityStore(directory: support, sealer: makeKeychainSealer())
         self.store = identityStore
-        self.showWelcome = ((try? identityStore.all()) ?? []).isEmpty
+        self.showWelcome = ((try? identityStore.all()) ?? []).isEmpty && !UserDefaults.standard.bool(forKey: "demoMode")
         refreshFiles()
     }
 
@@ -369,6 +373,7 @@ final class MytaModel: ObservableObject {
 
     /// On open, on coming back, or on a tap of the battery chip: connect (or reuse the connection) and read the battery.
     func quietCheck() {
+        if demo { battery = "80%"; glassesStatus = nil; return }
         guard activeTask == nil, quietTask == nil, !showWelcome, !settingsOpen, ownsGlasses else { return }
         let l = liveConnection()
         if l.conn.state.link != .ready { glassesStatus = "Checking\u{2026}" }
@@ -464,6 +469,7 @@ final class MytaModel: ObservableObject {
 
     func importAll() {
         guard activeTask == nil else { return }
+        if demo { demoImport(); return }
         phase = .working
         message = "Looking for your glasses"
         detail = ""

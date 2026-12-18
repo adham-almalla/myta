@@ -45,6 +45,11 @@ struct WelcomeView: View {
                 VStack(spacing: 12) {
                     choice(title: "New setup", icon: "sparkles") { model.startNewSetup() }
                     choice(title: "Restore from backup", icon: "key") { showPicker = true }
+                    Button("Try without glasses") { model.startDemo() }
+                        .buttonStyle(.plain)
+                        .font(.myta(15, .medium))
+                        .foregroundStyle(.white.opacity(0.6))
+                        .padding(.top, 8)
                 }
                 .padding(.horizontal, 20)
             }

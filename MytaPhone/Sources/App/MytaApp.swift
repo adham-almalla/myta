@@ -5,13 +5,6 @@ struct MytaApp: App {
     @UIApplicationDelegateAdaptor(MytaAppDelegate.self) private var appDelegate
     @StateObject private var model = MytaModel.shared
 
-    /// The simulator has no glasses: it shows the main screen anyway, to look at the design.
-    #if targetEnvironment(simulator)
-    static let simulatorDemo = true
-    #else
-    static let simulatorDemo = false
-    #endif
-
     init() {
         // Settings and other system bars in the same face.
         let nav = UINavigationBar.appearance()
@@ -27,7 +20,7 @@ struct MytaApp: App {
     var body: some Scene {
         WindowGroup {
             Group {
-                if model.showWelcome && !Self.simulatorDemo {
+                if model.showWelcome {
                     WelcomeView()
                 } else {
                     MainView()

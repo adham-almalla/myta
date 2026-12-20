@@ -27,6 +27,16 @@ extension MytaModel {
         showWelcome = !ownsGlasses
     }
 
+    /// Back to the welcome screen, to set up other glasses or try the demo.
+    func openWelcome() {
+        if demo { leaveDemo() }
+        guard activeTask == nil else { return }
+        phase = .idle
+        message = ""
+        detail = ""
+        showWelcome = true
+    }
+
     static let demoPrefix = "demo-"
 
     /// A pretend import: a few sample photos arrive one by one.

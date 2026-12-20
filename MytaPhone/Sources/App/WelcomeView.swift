@@ -14,6 +14,17 @@ struct WelcomeView: View {
             HStack {
                 MytaLogo().frame(height: 36)
                 Spacer()
+                if model.ownsGlasses, model.phase != .working {
+                    Button { model.showWelcome = false } label: {
+                        Image(systemName: "xmark")
+                            .font(.myta(15, .semibold))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .frame(width: 32, height: 32)
+                            .background(.white.opacity(0.08), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close")
+                }
             }
             .padding(.horizontal, 24)
             .padding(.top, 16)

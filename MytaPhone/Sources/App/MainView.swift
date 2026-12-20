@@ -116,6 +116,7 @@ struct MainView: View {
                 .accessibilityLabel("Settings")
 
             Menu {
+                Button("Set up glasses") { model.openWelcome() }
                 Button("Restore ownership\u{2026}") { showRestorePicker = true }
                 if model.demo {
                     Button("Leave demo") { model.leaveDemo() }

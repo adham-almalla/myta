@@ -168,7 +168,8 @@ For a quick test on your own phone, run `./install-on-phone.sh`. Builds run at l
 Needs Homebrew `openjdk@21` and Xcode (accept its licence once).
 
 ```bash
-cd bridge && swiftc -O main.swift -o visor-bridge -Xcc -ivfsoverlay -Xcc overlay.yaml -vfsoverlay overlay.yaml \
+cd bridge && sed "s|@BRIDGE@|$PWD|" overlay.yaml.in > overlay.yaml   # the overlay needs this folder's full path
+swiftc -O main.swift -o visor-bridge -Xcc -ivfsoverlay -Xcc overlay.yaml -vfsoverlay overlay.yaml \
     -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker Info.plist
 cd develop && swiftc -O -swift-version 5 main.swift -o visor-develop \
     -Xcc -ivfsoverlay -Xcc ../bridge/overlay.yaml -vfsoverlay ../bridge/overlay.yaml

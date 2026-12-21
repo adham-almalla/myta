@@ -209,4 +209,4 @@ cd mac-app && ./build.sh        # packs Myta.app, installs it in /Applications, 
 
 ## Licence
 
-Built on Visor's code, so Myta is **AGPL-3.0**. `mac-app/brand/glasses-photo.webp` is Meta's product photo: replace it before publishing anything.
+Built on Visor's code, so Myta is **AGPL-3.0**.

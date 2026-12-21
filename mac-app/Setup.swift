@@ -207,6 +207,7 @@ struct SetupView: View {
     let finish: () -> Void
     /// Whether there is a main window to go back to (setup opened from the Ownership menu).
     var canClose = false
+    @State private var showInfo = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -214,7 +215,17 @@ struct SetupView: View {
                 MytaLogo().frame(height: 46)
                 Spacer()
                 if canClose && setup.step != .settingUp {
-                    Button("Close") { setup.cancel(); finish() }
+                    Button { setup.cancel(); finish() } label: {
+                        Image(systemName: "xmark")
+                            .font(.myta(14, .semibold))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .frame(width: 30, height: 30)
+                            .background(.white.opacity(0.08), in: Circle())
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.cancelAction)
+                    .help("Close")
                 }
             }
             .padding(.horizontal, 24)
@@ -233,55 +244,40 @@ struct SetupView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 560, minHeight: 680)
-        .background(Color.black)
+        .background(Color.black.overlay(GrainOverlay(opacity: 0.12)))
         .preferredColorScheme(.dark)
     }
 
     private var choose: some View {
-        VStack(spacing: 18) {
+        VStack(spacing: 24) {
             Spacer()
+            GlassesMark().frame(width: 200)
             Text("Welcome to Myta")
-                .font(.system(size: 28, weight: .bold))
-            Text("Make this Mac the owner of your glasses.")
-                .foregroundStyle(.white.opacity(0.6))
+                .font(.myta(28, .bold))
             VStack(spacing: 12) {
-                choice(
-                    title: "New setup",
-                    detail: "First time, or after a factory reset. Log in to Meta once; Myta erases the login afterwards.",
-                    icon: "sparkles"
-                ) { setup.startNewSetup() }
-                choice(
-                    title: "I have an ownership backup",
-                    detail: "Already set up on another Mac. Pick your .mytakey file. No Meta login.",
-                    icon: "key"
-                ) { pickBackup() }
+                choice(title: "New setup", icon: "sparkles") { setup.startNewSetup() }
+                choice(title: "Restore from backup", icon: "key") { pickBackup() }
             }
-            .padding(.top, 12)
+            .frame(maxWidth: 420)
             .padding(.horizontal, 40)
             Spacer()
         }
     }
 
-    private func choice(title: String, detail: String, icon: String, action: @escaping () -> Void) -> some View {
+    private func choice(title: String, icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 16) {
+            HStack(spacing: 14) {
                 Image(systemName: icon)
-                    .font(.system(size: 22))
-                    .frame(width: 36)
-                    .foregroundStyle(accent)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(title).font(.system(size: 16, weight: .semibold))
-                    Text(detail)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.6))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                    .font(.myta(20))
+                    .frame(width: 30)
+                    .foregroundStyle(.white)
+                Text(title).font(.myta(17, .semibold)).foregroundStyle(.white)
                 Spacer()
                 Image(systemName: "chevron.right").foregroundStyle(.white.opacity(0.4))
             }
-            .padding(18)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 16))
+            .padding(.horizontal, 18)
+            .frame(height: 60)
+            .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
             .contentShape(RoundedRectangle(cornerRadius: 16))
         }
         .buttonStyle(.plain)
@@ -289,12 +285,20 @@ struct SetupView: View {
 
     private var login: some View {
         VStack(spacing: 10) {
-            Text("Log in to Meta")
-                .font(.system(size: 20, weight: .semibold))
-                .padding(.top, 14)
-            Text("Use a password or an email code; passkeys do not work. Nothing is kept once setup ends.")
-                .font(.system(size: 12))
-                .foregroundStyle(.white.opacity(0.6))
+            HStack(spacing: 8) {
+                Text("Log in to Meta")
+                    .font(.myta(20, .semibold))
+                Button { showInfo = true } label: { Image(systemName: "info.circle") }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.white.opacity(0.6))
+                    .popover(isPresented: $showInfo) {
+                        Text("Passkeys don't work here. Use a password or an email code.")
+                            .font(.myta(13))
+                            .padding(14)
+                            .frame(width: 260)
+                    }
+            }
+            .padding(.top, 14)
             if let url = setup.loginURL {
                 MetaLoginView(url: url) { setup.finishLogin($0) }
                     .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -316,16 +320,16 @@ struct SetupView: View {
         VStack(spacing: 16) {
             Spacer()
             ProgressView().controlSize(.large)
-            Text(setup.status).font(.system(size: 18, weight: .semibold))
+            Text(setup.status).font(.myta(18, .semibold))
             if setup.step == .finding {
                 Text("Put the glasses in pairing mode: open them, then hold the capture button for about 5 seconds.")
-                    .font(.system(size: 13))
+                    .font(.myta(13))
                     .foregroundStyle(.white.opacity(0.6))
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 60)
             } else {
                 Text("Keep the glasses open and near the Mac.")
-                    .font(.system(size: 13))
+                    .font(.myta(13))
                     .foregroundStyle(.white.opacity(0.6))
             }
             Spacer()
@@ -335,7 +339,7 @@ struct SetupView: View {
     private var pick: some View {
         VStack(spacing: 14) {
             Spacer()
-            Text("Which glasses are yours?").font(.system(size: 20, weight: .semibold))
+            Text("Which glasses are yours?").font(.myta(20, .semibold))
             ForEach(setup.found) { glasses in
                 Button { setup.setUp(glasses) } label: {
                     HStack {
@@ -359,22 +363,17 @@ struct SetupView: View {
         VStack(spacing: 16) {
             Spacer()
             Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 64))
+                .font(.myta(64))
                 .foregroundStyle(doneGreen)
             Text(setup.restored ? "Ownership restored" : "Your glasses are set up")
-                .font(.system(size: 24, weight: .bold))
+                .font(.myta(24, .bold))
             Text(setup.restored ? "This Mac now owns your glasses." : "This Mac owns your glasses, and the Meta login is erased.")
                 .foregroundStyle(.white.opacity(0.6))
             if !setup.restored {
-                Text("Save an ownership backup now, so another Mac can use them without Meta. Keep it private.")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.white.opacity(0.6))
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 60)
                 Button("Back up ownership…") { saveBackup() }
                     .controlSize(.large)
                 if !setup.status.isEmpty && setup.status.hasPrefix("Ownership") {
-                    Text(setup.status).font(.system(size: 12)).foregroundStyle(.white.opacity(0.5))
+                    Text(setup.status).font(.myta(12)).foregroundStyle(.white.opacity(0.5))
                 }
             }
             Button("Start using Myta") { finish() }
@@ -390,11 +389,11 @@ struct SetupView: View {
         VStack(spacing: 16) {
             Spacer()
             Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 48))
+                .font(.myta(48))
                 .foregroundStyle(notDoneRed)
-            Text("That did not work").font(.system(size: 22, weight: .bold))
+            Text("That did not work").font(.myta(22, .bold))
             Text(setup.problem)
-                .font(.system(size: 13))
+                .font(.myta(13))
                 .foregroundStyle(.white.opacity(0.7))
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 50)
@@ -436,7 +435,7 @@ private struct PasteRedirect: View {
         DisclosureGroup("Stuck after logging in?", isExpanded: $open) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Paste the address that starts with accounts.meta.com/native/oidc/redirect, or just its code.")
-                    .font(.system(size: 11))
+                    .font(.myta(11))
                     .foregroundStyle(.white.opacity(0.6))
                 HStack {
                     TextField("https://accounts.meta.com/native/oidc/redirect/metaai?code=…", text: $text)
@@ -446,7 +445,7 @@ private struct PasteRedirect: View {
             }
             .padding(.top, 4)
         }
-        .font(.system(size: 12))
+        .font(.myta(12))
     }
 }
 

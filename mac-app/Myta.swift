@@ -26,6 +26,8 @@ final class Model: ObservableObject {
     @Published var detail = ""
     @Published var progress: Double?
     @Published var battery: String?
+    /// The chip's word while a quiet check runs ("Checking…"); nil shows the battery, or Not connected.
+    @Published var glassesStatus: String?
     @Published var files: [URL] = []
     @Published var deleteAfter = UserDefaults.standard.object(forKey: "deleteAfter") as? Bool ?? true {
         didSet { UserDefaults.standard.set(deleteAfter, forKey: "deleteAfter") }
@@ -59,6 +61,43 @@ final class Model: ObservableObject {
         start(["import", "--softap"] + (deleteAfter ? ["--delete"] : []), "Looking for your glasses")
     }
 
+    /// On opening: ask the glasses for their battery without taking over the window. Only the chip changes.
+    func quietCheck() {
+        guard process == nil, quiet == nil, !settingsOpen, ownsGlasses() else { return }
+        glassesStatus = "Checking\u{2026}"
+        let p = Process()
+        p.executableURL = visorCommand
+        p.arguments = ["status"]
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = pipe
+        let reader = LineReader { line in
+            Task { @MainActor in
+                let l = line.trimmingCharacters(in: .whitespaces)
+                if l.hasPrefix("battery ") { self.battery = String(l.dropFirst(8)) }
+            }
+        }
+        pipe.fileHandleForReading.readabilityHandler = { reader.feed($0.availableData) }
+        p.terminationHandler = { done in
+            pipe.fileHandleForReading.readabilityHandler = nil
+            reader.flush()
+            let ok = done.terminationStatus == 0
+            Task { @MainActor in
+                self.quiet = nil
+                self.glassesStatus = nil
+                if !ok { self.battery = nil }
+            }
+        }
+        if (try? p.run()) != nil {
+            quiet = p
+            // Glasses in the case or far away: give up quietly rather than say Checking… for minutes.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 25) { if p.isRunning { p.terminate() } }
+        } else {
+            glassesStatus = nil
+        }
+    }
+    private var quiet: Process?
+
     func checkBattery() {
         guard process == nil else { return }
         job = "check"
@@ -81,6 +120,7 @@ final class Model: ObservableObject {
 
     func stop() {
         stopped = true
+        quiet?.terminate()
         process?.terminate()
     }
 
@@ -102,6 +142,7 @@ final class Model: ObservableObject {
 
     private func start(_ args: [String], _ first: String) {
         guard process == nil else { return }
+        quiet?.terminate()
         phase = .working
         message = first
         detail = ""
@@ -162,6 +203,7 @@ final class Model: ObservableObject {
             detail = deleted > 0 ? "Cleared \(deleted) from the glasses" : ""
         } else {
             phase = .failed
+            if job == "check" { battery = nil }
             message = job == "check" ? "Not connected" : "Didn't finish"
             detail = lastError ?? "Take the glasses out of the case, keep them near the Mac and try again."
         }
@@ -312,17 +354,17 @@ struct MainView: View {
         VStack(spacing: 0) {
             header
             Spacer(minLength: 16)
-            bigButton
+            bigButton.zIndex(-1)
             Group {
                 if model.busy {
                     VStack(spacing: 6) {
                         Text(model.message)
-                            .font(.system(size: 20, weight: .semibold))
+                            .font(.myta(20, .semibold))
                             .foregroundStyle(.white)
                         if !model.settingsOpen {
                             Button("Stop") { model.stop() }
                                 .buttonStyle(.plain)
-                                .font(.system(size: 12, weight: .medium))
+                                .font(.myta(12, .medium))
                                 .foregroundStyle(.white.opacity(0.5))
                         }
                     }
@@ -335,7 +377,7 @@ struct MainView: View {
             // Once a run ends, how it went shows under the Import button.
             let note = model.busy || model.phase == .idle ? model.detail : [model.message, model.detail].filter { !$0.isEmpty }.joined(separator: " · ")
             Text(note.isEmpty ? " " : note)
-                .font(.system(size: 13))
+                .font(.myta(13))
                 .foregroundStyle(.white.opacity(0.55))
                 .multilineTextAlignment(.center)
                 .lineLimit(3)
@@ -345,7 +387,7 @@ struct MainView: View {
             Toggle("Delete from glasses after import", isOn: $model.deleteAfter)
                 .toggleStyle(.switch)
                 .controlSize(.small)
-                .font(.system(size: 12))
+                .font(.myta(12))
                 .foregroundStyle(.white.opacity(0.6))
                 .disabled(model.busy)
                 .padding(.top, 18)
@@ -356,8 +398,9 @@ struct MainView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.refreshFiles() }
         .frame(minWidth: 520, minHeight: 660)
         .sheet(isPresented: $showSettings) { SettingsSheet(busy: $model.settingsOpen) }
-        .background(Color.black)
+        .background(Color.black.overlay(GrainOverlay(opacity: 0.12)))
         .preferredColorScheme(.dark)
+        .onAppear { model.quietCheck() }
     }
 
     /// The logo, then the glasses' battery (press to check), settings and ownership as small round buttons.
@@ -367,10 +410,20 @@ struct MainView: View {
             Spacer()
             Button { model.checkBattery() } label: {
                 HStack(spacing: 5) {
-                    Image(systemName: batterySymbol)
-                    if let battery = model.battery { Text(battery).monospacedDigit() }
+                    if model.glassesStatus != nil {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: model.battery != nil ? batterySymbol : "antenna.radiowaves.left.and.right.slash")
+                    }
+                    if let status = model.glassesStatus {
+                        Text(status)
+                    } else if let battery = model.battery {
+                        Text(battery).monospacedDigit()
+                    } else {
+                        Text("Not connected")
+                    }
                 }
-                .font(.system(size: 13, weight: .medium))
+                .font(.myta(13, .medium))
                 .padding(.horizontal, 11)
                 .frame(height: 30)
                 .background(.white.opacity(0.08), in: Capsule())
@@ -379,7 +432,7 @@ struct MainView: View {
             .buttonStyle(.plain)
             .foregroundStyle(.white.opacity(0.8))
             .disabled(model.busy)
-            .help(model.battery == nil ? "Check the glasses' battery" : "Check again")
+            .help("Check the glasses")
             .accessibilityLabel("Check glasses")
             Button { showSettings = true } label: { roundIcon("gearshape") }
                 .buttonStyle(.plain)
@@ -387,10 +440,9 @@ struct MainView: View {
                 .help("Glasses settings")
                 .accessibilityLabel("Settings")
             Menu {
-                Button("Back up ownership…") { backUp() }
+                Button("Set up glasses") { model.showSetup = true }
                 Button("Restore ownership…") { restore() }
-                Divider()
-                Button("Set up glasses again…") { model.showSetup = true }
+                Button("Back up ownership…") { backUp() }
             } label: {
                 roundIcon("key.fill")
             }
@@ -421,7 +473,7 @@ struct MainView: View {
 
     private func roundIcon(_ name: String) -> some View {
         Image(systemName: name)
-            .font(.system(size: 13, weight: .medium))
+            .font(.myta(13, .medium))
             .foregroundStyle(.white.opacity(0.8))
             .frame(width: 30, height: 30)
             .background(.white.opacity(0.08), in: Circle())
@@ -432,7 +484,7 @@ struct MainView: View {
     @ViewBuilder private var importButton: some View {
         let button = Button { model.importAll() } label: {
             Text("Import")
-                .font(.system(size: 17, weight: .semibold))
+                .font(.myta(17, .semibold))
                 .frame(width: 150)
         }
         .buttonBorderShape(.capsule)
@@ -452,30 +504,18 @@ struct MainView: View {
             if !model.busy { model.importAll() }
         } label: {
             ZStack {
-                // The glasses photo alone: its glow (brand/glasses-halo.png) in red or green under the frames (brand/glasses.png).
-                if let glasses = NSImage(named: "glasses"), let halo = NSImage(named: "glasses-halo") {
-                    let width: CGFloat = 260
-                    Image(nsImage: halo)
-                        .resizable()
-                        .renderingMode(.template)
-                        .scaledToFit()
-                        .frame(width: width)
-                        .foregroundStyle(model.light)
-                        .opacity(model.phase == .working && pulse ? 0.4 : 1)
-                    Image(nsImage: glasses)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: width)
-                } else {
-                    Image(systemName: "eyeglasses")
-                        .font(.system(size: 76, weight: .medium))
-                        .foregroundStyle(.white)
-                }
+                // The iPhone's look: a grainy colour glow, red until done then green, under the glasses as liquid glass.
+                GrainGlow(palette: model.phase == .done ? GrainGlow.fresh : GrainGlow.ember,
+                          busy: model.busy || model.glassesStatus != nil)
+                    .frame(width: 400, height: 330)
+                    .allowsHitTesting(false)
+                GlassGlassesMark()
+                    .frame(width: 200)
                 if model.phase == .done {
                     Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 30, weight: .semibold))
+                        .font(.myta(30, .semibold))
                         .foregroundStyle(.white, doneGreen)
-                        .offset(y: 80)
+                        .offset(y: 82)
                         .transition(.scale.combined(with: .opacity))
                 }
             }
@@ -526,21 +566,21 @@ struct MainView: View {
     private var gallery: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
-                Text("Imported").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white.opacity(0.7))
-                Text("\(model.files.count)").font(.system(size: 13)).foregroundStyle(.white.opacity(0.35)).monospacedDigit()
+                Text("Imported").font(.myta(13, .semibold)).foregroundStyle(.white.opacity(0.7))
+                Text("\(model.files.count)").font(.myta(13)).foregroundStyle(.white.opacity(0.35)).monospacedDigit()
                 Spacer()
                 Button { model.openFolder() } label: {
                     Label("Show in Finder", systemImage: "folder")
                 }
                 .buttonStyle(.plain)
-                .font(.system(size: 12, weight: .medium))
+                .font(.myta(12, .medium))
                 .foregroundStyle(.white.opacity(0.6))
                 .help(destination.path)
             }
             if model.files.isEmpty {
                 VStack(spacing: 6) {
-                    Image(systemName: "photo.on.rectangle.angled").font(.system(size: 22)).foregroundStyle(.white.opacity(0.25))
-                    Text("Your photos and videos show up here").font(.system(size: 12)).foregroundStyle(.white.opacity(0.35))
+                    Image(systemName: "photo.on.rectangle.angled").font(.myta(22)).foregroundStyle(.white.opacity(0.25))
+                    Text("Your photos and videos show up here").font(.myta(12)).foregroundStyle(.white.opacity(0.35))
                 }
                 .frame(maxWidth: .infinity, minHeight: 120)
             } else {
@@ -575,7 +615,7 @@ struct Thumb: View {
             .frame(width: 90, height: 120)
             .clipped()
             if ["mp4", "mov"].contains(url.pathExtension.lowercased()) {
-                Image(systemName: "play.fill").font(.system(size: 11)).foregroundStyle(.white).padding(6)
+                Image(systemName: "play.fill").font(.myta(11)).foregroundStyle(.white).padding(6)
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -596,7 +636,7 @@ struct MytaLogo: View {
         if let image = NSImage(named: "myta-logo-dark") {
             Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
         } else {
-            Text("myta").font(.system(size: 22, weight: .bold)).foregroundStyle(.white)
+            Text("myta").font(.myta(22, .bold)).foregroundStyle(.white)
         }
     }
 }
@@ -723,7 +763,7 @@ struct SettingsSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Glasses settings").font(.system(size: 17, weight: .semibold))
+                Text("Settings").font(.myta(17, .semibold))
                 Spacer()
                 if settings.loaded { TextField("Search", text: $search).textFieldStyle(.roundedBorder).frame(width: 180) }
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
@@ -837,13 +877,6 @@ struct MenuContent: View {
         Divider()
         Button("Quit Myta") { NSApp.terminate(nil) }
     }
-}
-
-func glassesIcon(_ color: NSColor) -> NSImage {
-    let config = NSImage.SymbolConfiguration(pointSize: 15, weight: .semibold).applying(.init(paletteColors: [color]))
-    let image = NSImage(systemSymbolName: "eyeglasses", accessibilityDescription: "Myta")?.withSymbolConfiguration(config) ?? NSImage()
-    image.isTemplate = false
-    return image
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {

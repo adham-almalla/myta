@@ -24,10 +24,14 @@ rm -rf "$APP" build/icon.iconset build/dmg build/Myta.dmg
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" build/icon.iconset
 
 # The window.
-xcrun swiftc -O -swift-version 5 -parse-as-library Myta.swift Setup.swift -o "$APP/Contents/MacOS/Myta" \
+xcrun swiftc -O -swift-version 5 -parse-as-library Myta.swift Setup.swift Style.swift \
+  "$ROOT/MytaPhone/Sources/App/GlassesContours.swift" -o "$APP/Contents/MacOS/Myta" \
   -target arm64-apple-macos14.0
 cp Info.plist "$APP/Contents/Info.plist"
-cp brand/myta-logo-dark.png brand/glasses.png brand/glasses-halo.png "$APP/Contents/Resources/"
+cp brand/myta-logo-dark.png "$APP/Contents/Resources/"
+# The iPhone app's type (Bricolage Grotesque, OFL), loaded through ATSApplicationFontsPath.
+mkdir -p "$APP/Contents/Resources/Fonts"
+cp "$ROOT"/MytaPhone/Resources/Fonts/*.ttf "$ROOT/MytaPhone/Resources/Fonts/OFL.txt" "$APP/Contents/Resources/Fonts/"
 
 # The icon from brand/AppIcon-1024.png (made from brand/myta-logo-sheet.jpg).
 for n in 16 32 128 256 512; do

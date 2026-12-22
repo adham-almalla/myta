@@ -1,17 +1,61 @@
-# Myta
+<p align="center">
+  <img src="MytaPhone/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png" width="120" alt="Myta icon">
+</p>
 
-Myta ("my Metas") is a companion app for Ray-Ban Meta smart glasses. Its main point is that **you don't need the Meta AI app**. It comes in two versions:
+<h1 align="center">Myta</h1>
+
+<p align="center"><b>Your Ray-Ban Meta glasses, without the Meta AI app.</b><br>
+Import in one tap, tune every setting, and talk to your own AI. On iPhone and Mac.</p>
+
+<p align="center">
+  <a href="https://apps.apple.com/app/id6846834637"><b>📱 Get it on the App Store</b></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/adham-almalla/myta/releases/latest"><b>💻 Download for Mac</b></a>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/duo-main.png" width="720" alt="Myta main screen">
+</p>
+
+## ✨ What it can do
+
+- 📸 **One-tap import.** Every photo and video comes off the glasses straight into Photos. The glow turns red while it works and green when it's done.
+- 🎬 **Finished, not raw.** Steadied videos, upright photos, Live Photos and a proper landscape crop, all done on your phone.
+- 🤖 **Your AI, not Meta's.** Press the button or say your own wake phrase, and what you say goes to your own bot. Speech is transcribed on the phone, so your voice never leaves it.
+- 🗣️ **Your own wake phrase.** Swap "Hey Meta" for whatever you like. "Take a photo" and the other built-in commands still work.
+- 📞 **Call by name.** Say "call Mom" and the glasses find her in your phone's contacts.
+- ⚙️ **Every setting that matters.** Buttons, touchpad, camera, sound and more, in a short list that makes sense.
+- 🔐 **You own the glasses.** Your phone or Mac becomes the owner. Your Meta login is used once during setup, then erased. Back up ownership to a file and restore it anytime.
+- 👀 **Try it without glasses.** Demo mode shows the whole app with sample photos.
+
+<p align="center">
+  <img src="docs/screenshots/duo-ai.png" width="320" alt="AI bot settings">
+</p>
+
+## 💻 On the Mac too
+
+<p align="center"><img src="docs/screenshots/mac.jpg" width="420" alt="Myta for Mac"></p>
+
+Imports go over the glasses' own Wi-Fi hotspot, so they never get online and never get pushed a firmware update. Photos land in `~/Pictures/Myta`.
+
+**Install:** download `Myta-1.0-mac.dmg` from [the latest release](https://github.com/adham-almalla/myta/releases/latest) and drag Myta to Applications. The first time, macOS blocks it because it isn't notarized: go to **System Settings → Privacy & Security** and click **Open Anyway**. Needs macOS 14 or later.
+
+**Set up:** make the glasses yours with the iPhone app, tap the key → **Back up ownership**, then choose **Restore from backup** on the Mac. New setup on the Mac only works if you build it yourself with your own Meta app tokens.
+
+> Myta is not made by or connected with Meta.
+
+---
+
+## 🛠️ Under the hood
+
+The rest of this page is for people who want to read or build the code.
 
 - **Myta for iPhone** (`MytaPhone/`) is the main app, on the App Store as **Myta glasses**.
 - **Myta for Mac** (`mac-app/` plus `bridge/`, `desktop/`, `develop/` and `visor`) was built first. It's a self-contained Mac app.
 
-**Download:** [iPhone (App Store)](https://apps.apple.com/app/id6846834637) · [Mac (latest release)](https://github.com/adham-almalla/myta/releases/latest)
-
-Myta is not made by or connected with Meta.
-
 ---
 
-## What it does
+## Feature list
 
 | Feature | iPhone | Mac |
 |---|---|---|

@@ -5,6 +5,8 @@ Myta ("my Metas") is a companion app for Ray-Ban Meta smart glasses. Its main po
 - **Myta for iPhone** (`MytaPhone/`) is the main app, on the App Store as **Myta glasses**.
 - **Myta for Mac** (`mac-app/` plus `bridge/`, `desktop/`, `develop/` and `visor`) was built first. It's a self-contained Mac app.
 
+**Download:** [iPhone (App Store)](https://apps.apple.com/app/id6846834637) · [Mac (latest release)](https://github.com/adham-almalla/myta/releases/latest)
+
 Myta is not made by or connected with Meta.
 
 ---

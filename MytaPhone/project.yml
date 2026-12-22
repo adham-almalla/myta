@@ -51,8 +51,8 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: Myta
-        CFBundleShortVersionString: "1.0"
-        CFBundleVersion: "44"
+        CFBundleShortVersionString: "1.0.1"
+        CFBundleVersion: "45"
         UIBackgroundModes: [bluetooth-central, fetch]
         BGTaskSchedulerPermittedIdentifiers: [myta.outbox.refresh]
         NSAccessorySetupKitSupports: [WiFi]

@@ -13,3 +13,7 @@ MytaPhone/MytaPhone.xcodeproj/
 MytaPhone/Info.plist
 MytaPhone/Sources/Engine/identity/MetaTokens.generated.swift
 bridge/overlay.yaml
+
+# Private App Store material (older screenshots, review recording) stays local
+App Store/*
+!App Store/v1.0.1 screenshots/

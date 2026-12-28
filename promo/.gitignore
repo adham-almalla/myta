@@ -1,0 +1,6 @@
+node_modules/
+out/*
+!out/myta-promo-*.mp4
+# duplicates of files in public/
+footage/
+music/score.wav

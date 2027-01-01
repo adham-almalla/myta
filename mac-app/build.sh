@@ -25,7 +25,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" build/icon.iconset
 
 # The window.
 xcrun swiftc -O -swift-version 5 -parse-as-library Myta.swift Setup.swift Style.swift \
-  "$ROOT/MytaPhone/Sources/App/GlassesContours.swift" -o "$APP/Contents/MacOS/Myta" \
+  "$ROOT/MytaPhone/Sources/App/GlassesContours.swift" "$ROOT/MytaPhone/Sources/App/LoginBlockedView.swift" -o "$APP/Contents/MacOS/Myta" \
   -target arm64-apple-macos14.0
 cp Info.plist "$APP/Contents/Info.plist"
 cp brand/myta-logo-dark.png "$APP/Contents/Resources/"

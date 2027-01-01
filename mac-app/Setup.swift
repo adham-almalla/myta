@@ -208,6 +208,7 @@ struct SetupView: View {
     /// Whether there is a main window to go back to (setup opened from the Ownership menu).
     var canClose = false
     @State private var showInfo = false
+    @State private var loginBlocked = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -300,11 +301,15 @@ struct SetupView: View {
             }
             .padding(.top, 14)
             if let url = setup.loginURL {
-                MetaLoginView(url: url) { setup.finishLogin($0) }
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .padding(.horizontal, 20)
-                PasteRedirect { setup.finishLogin($0) }
-                    .padding(.horizontal, 20)
+                if loginBlocked {
+                    LoginBlockedView { loginBlocked = false }
+                } else {
+                    MetaLoginView(url: url) { setup.finishLogin($0) } blocked: { loginBlocked = true }
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .padding(.horizontal, 20)
+                    PasteRedirect { setup.finishLogin($0) }
+                        .padding(.horizontal, 20)
+                }
             } else {
                 Spacer()
                 ProgressView()
@@ -314,6 +319,7 @@ struct SetupView: View {
             Button("Cancel") { setup.cancel() }
                 .padding(.bottom, 16)
         }
+        .onDisappear { loginBlocked = false }
     }
 
     private var working: some View {
@@ -456,8 +462,9 @@ private struct PasteRedirect: View {
 struct MetaLoginView: NSViewRepresentable {
     let url: URL
     let redirected: (String) -> Void
+    let blocked: () -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(redirected) }
+    func makeCoordinator() -> Coordinator { Coordinator(redirected, blocked) }
 
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -475,9 +482,17 @@ struct MetaLoginView: NSViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         private let redirected: (String) -> Void
+        private let blocked: () -> Void
         private var handed = false
 
-        init(_ redirected: @escaping (String) -> Void) { self.redirected = redirected }
+        init(_ redirected: @escaping (String) -> Void, _ blocked: @escaping () -> Void) {
+            self.redirected = redirected
+            self.blocked = blocked
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            LoginBlocked.check(webView, found: blocked)
+        }
 
         /// Meta's redirect with the code, on its web address or an app scheme.
         private func isRedirect(_ url: URL) -> Bool {

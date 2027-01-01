@@ -7,13 +7,24 @@ struct LoginSheet: View {
     @EnvironmentObject var model: MytaModel
     let url: URL
     @State private var showInfo = false
+    @State private var blocked = false
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                MetaLoginView(url: url) { model.finishLogin($0) }
-                    // The web page moves itself above the keyboard; SwiftUI doing it too makes scrolling jump.
-                    .ignoresSafeArea(.keyboard)
+                if blocked {
+                    LoginBlockedView {
+                        Task {
+                            // Meta remembers the account it refused and would send it straight back.
+                            await eraseLoginData()
+                            blocked = false
+                        }
+                    }
+                } else {
+                    MetaLoginView(url: url) { model.finishLogin($0) } blocked: { blocked = true }
+                        // The web page moves itself above the keyboard; SwiftUI doing it too makes scrolling jump.
+                        .ignoresSafeArea(.keyboard)
+                }
             }
             .navigationTitle("Log in to Meta")
             .navigationBarTitleDisplayMode(.inline)
@@ -38,8 +49,9 @@ struct LoginSheet: View {
 struct MetaLoginView: UIViewRepresentable {
     let url: URL
     let redirected: (String) -> Void
+    let blocked: () -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(redirected) }
+    func makeCoordinator() -> Coordinator { Coordinator(redirected, blocked) }
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -60,9 +72,17 @@ struct MetaLoginView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         private let redirected: (String) -> Void
+        private let blocked: () -> Void
         private var handed = false
 
-        init(_ redirected: @escaping (String) -> Void) { self.redirected = redirected }
+        init(_ redirected: @escaping (String) -> Void, _ blocked: @escaping () -> Void) {
+            self.redirected = redirected
+            self.blocked = blocked
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            LoginBlocked.check(webView, found: blocked)
+        }
 
         /// Meta's redirect with the code, on its web address or an app scheme.
         private func isRedirect(_ url: URL) -> Bool {

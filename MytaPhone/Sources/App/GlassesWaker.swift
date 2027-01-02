@@ -62,7 +62,7 @@ final class GlassesWaker: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
     }
 
     private func holdKnownGlasses(_ central: CBCentralManager) {
-        guard GrokBot.shared.enabled,
+        guard Bots.shared.enabled,
               let address = (try? MytaModel.shared.store.load())?.glassesAddress,
               let id = UUID(uuidString: address),
               let p = held?.identifier == id ? held : central.retrievePeripherals(withIdentifiers: [id]).first
@@ -104,7 +104,7 @@ final class GlassesWaker: NSObject, CBCentralManagerDelegate, CBPeripheralDelega
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         MainActor.assumeIsolated {
-            guard GrokBot.shared.enabled else { return }
+            guard Bots.shared.enabled else { return }
             if UIApplication.shared.applicationState == .background, Date().timeIntervalSince(lastSignalLog) > 10 {
                 lastSignalLog = Date()
                 assistantLog("Wake signal from the glasses")

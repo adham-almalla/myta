@@ -221,7 +221,7 @@ struct SettingsSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                GrokBotSection(model: model)
+                BotSection(model: model)
                 if model.loaded {
                     ForEach(groups, id: \.0) { group, items in
                         Section(group) {
@@ -249,6 +249,7 @@ struct SettingsSheet: View {
             }
         }
         .preferredColorScheme(.dark)
+        .botApprovals()
         .onAppear { busy = true; model.start() }
         .onDisappear { model.stop(); busy = false }
     }
@@ -329,9 +330,10 @@ struct SettingRow: View {
     }
 }
 
-/// Grok Bot: sign in, pick a bot, pick the button that sends to it.
-struct GrokBotSection: View {
+/// The bot, and the button that talks to it.
+struct BotSection: View {
     @ObservedObject var model: GlassesSettingsModel
+    @ObservedObject private var bots = Bots.shared
     @ObservedObject private var grok = GrokBot.shared
     @ObservedObject private var hearing = PhoneHearing.shared
     @ObservedObject private var status = AssistantStatus.shared
@@ -340,7 +342,6 @@ struct GrokBotSection: View {
     @AppStorage(PhoneCalls.settingKey) private var contactsOn = false
     @AppStorage(WakePhraseView.key) private var wakePhrase = ""
     @State private var contactsRefused = false
-    @State private var confirmDisconnect = false
 
     private var hasActionButton: Bool {
         model.items.contains { $0.key == "assignable_action_button_short_press_mapping" }
@@ -348,27 +349,8 @@ struct GrokBotSection: View {
 
     var body: some View {
         Section("AI bot") {
-            if !grok.signedIn {
-                Button {
-                    grok.signIn()
-                } label: {
-                    HStack {
-                        Text("Connect")
-                        Spacer()
-                        if grok.busy { ProgressView() }
-                    }
-                }
-            } else {
-                Picker("Bot", selection: Binding(
-                    get: { grok.botId },
-                    set: { id in if let b = grok.bots.first(where: { $0.id == id }) { grok.choose(b); applyButton() } }
-                )) {
-                    if grok.botId.isEmpty { Text("Choose").tag("") }
-                    if !grok.botId.isEmpty, !grok.bots.contains(where: { $0.id == grok.botId }) {
-                        Text(grok.botName).tag(grok.botId)
-                    }
-                    ForEach(grok.bots) { Text($0.name).tag($0.id) }
-                }
+            NavigationLink { BotList() } label: { LabeledContent("Bot", value: bots.title) }
+            if bots.enabled {
                 Picker("Button", selection: Binding(get: { button }, set: { button = $0; applyButton() })) {
                     Text("Touchpad hold").tag("touchpad")
                     if hasActionButton {
@@ -378,10 +360,16 @@ struct GrokBotSection: View {
                 }
                 Picker("Transcription", selection: Binding(get: { hearing.mode }, set: { mode in
                     hearing.mode = mode
-                    if mode == .phone { hearing.prepare() }
+                    if mode != .glasses { hearing.prepare() }
                 })) {
                     Text("Glasses").tag(PhoneHearing.Mode.glasses)
                     Text("On phone").tag(PhoneHearing.Mode.phone)
+                    Text("On phone, English only").tag(PhoneHearing.Mode.english)
+                }
+                if hearing.mode == .phone {
+                    Picker("Language", selection: Binding(get: { hearing.language }, set: { hearing.language = $0; hearing.prepare() })) {
+                        ForEach(SpeechPack.languages, id: \.id) { Text($0.name).tag($0.id) }
+                    }
                 }
                 if !MytaModel.shared.demo {
                     NavigationLink {
@@ -406,16 +394,16 @@ struct GrokBotSection: View {
                         if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
                     }
                 }
-                if hearing.mode == .phone {
+                if hearing.mode != .glasses {
                     Toggle(isOn: $bothVersions) {
                         Text("Send both versions")
                         Text("Adds what the glasses heard when it differs, so your bot can compare.")
                     }
                 }
-                if hearing.mode == .phone, let p = hearing.progress {
+                if hearing.mode != .glasses, let p = hearing.progress {
                     ProgressView(value: p)
                 }
-                if hearing.mode == .phone, !hearing.problem.isEmpty, hearing.progress == nil {
+                if hearing.mode != .glasses, !hearing.problem.isEmpty, hearing.progress == nil {
                     Button("Retry download") { hearing.prepare() }
                 }
                 if !status.line.isEmpty, let at = status.at {
@@ -435,25 +423,16 @@ struct GrokBotSection: View {
                 if status.at != nil, let raw = lastPacketsFile() {
                     ShareLink("Share raw audio", item: raw)
                 }
-                Button("Disconnect", role: .destructive) { confirmDisconnect = true }
-                    .confirmationDialog("Disconnect your AI bot?", isPresented: $confirmDisconnect, titleVisibility: .visible) {
-                        Button("Disconnect", role: .destructive) { grok.signOut() }
-                        Button("Cancel", role: .cancel) {}
-                    }
-            }
-            if !grok.problem.isEmpty {
-                Text(grok.problem).font(.myta(12)).foregroundStyle(.red)
             }
         }
-        .task(id: grok.signedIn) { if grok.signedIn && grok.bots.isEmpty { await grok.loadBots() } }
         .onChange(of: model.loaded) { _, loaded in if loaded { applyButton() } }
-        .onChange(of: grok.enabled) { _, on in if on { applyButton(); GlassesWaker.shared.refresh() } }
+        .onChange(of: bots.enabled) { _, on in if on { applyButton(); GlassesWaker.shared.refresh() } }
     }
 
     /// The chosen button opens the assistant, which goes to the AI bot; "Hey Meta" goes off. Written whenever the
     /// glasses' settings are read and differ, so a choice made before they loaded still lands.
     private func applyButton() {
-        guard model.loaded, grok.enabled else { return }
+        guard model.loaded, bots.enabled else { return }
         func value(_ key: String) -> String? { model.items.first { $0.key == key }?.textValue ?? model.items.first { $0.key == key }?.on.map { $0 ? "true" : "false" } }
         // The glasses' assistant on: the button needs it. "Hey Meta" is left as the user set it.
         model.set("assistant_enabled", value: "true")

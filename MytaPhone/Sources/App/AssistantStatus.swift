@@ -39,8 +39,9 @@ let assistantLog: @Sendable (String) -> Void = { message in
 
 let sendToBot: @Sendable (String) async -> String = { words in
     StayAwake.hold(25)
-    let result = await GrokBot.send(words)
-    assistantLog(result == "Sent" ? "Sent to your bot" : result)
-    StayAwake.hold(3) // time for the glasses to say it
+    let result = await Bots.shared.ask(words)
+    if result == "Sent" { assistantLog("Sent to your bot") }
+    // Time for the glasses to say it, or for an answer still on its way.
+    StayAwake.hold(await Bots.shared.late > 0 ? 170 : 3)
     return result
 }

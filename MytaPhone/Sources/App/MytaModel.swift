@@ -93,7 +93,7 @@ final class MytaModel: ObservableObject {
 
     /// The glasses connected while Myta may be in the background: take the link and register the button.
     func glassesNearby() {
-        guard GrokBot.shared.enabled, !demo else { return }
+        guard Bots.shared.enabled, !demo else { return }
         // Woken by the glasses: stay up long enough to set up the button and catch a press.
         StayAwake.hold(25)
         if let l = live, l.conn.state.link == .ready { return }
@@ -119,6 +119,11 @@ final class MytaModel: ObservableObject {
 
         let identityStore = IdentityStore(directory: support, sealer: makeKeychainSealer())
         self.store = identityStore
+        defer {
+            NotificationCenter.default.addObserver(forName: .glassesForgotPhone, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { MytaModel.shared.forgotPhone = true }
+            }
+        }
         self.showWelcome = ((try? identityStore.all()) ?? []).isEmpty && !UserDefaults.standard.bool(forKey: "demoMode")
         refreshFiles()
     }
@@ -232,6 +237,7 @@ final class MytaModel: ObservableObject {
         if error is WrongOwnerError {
             return "These glasses belong to a different Meta account. Log in with the account they're set up with, or reset them."
         }
+        if let e = error as? TransportConnectException, e.description.contains(FORGET_GLASSES) { return FORGET_GLASSES }
         if let e = error as? TransportConnectException {
             return "Couldn't open a link to the glasses. Close the Meta AI app, put the glasses in pairing mode next to the phone, and try again.\n\n" + e.description
         }
@@ -311,11 +317,13 @@ final class MytaModel: ObservableObject {
         let watch: Task<Void, Never>
     }
     private var live: Live?
+    /// The glasses dropped their pairing with this phone, by the last try to connect.
+    private var forgotPhone = false
 
     private func liveConnection() -> Live {
         if let live { return live }
         let receiver = AirshipReceiver(spool: spoolDir)
-        // The assistant button: what you say goes to Grok Bot, and the glasses say "Sent".
+        // The assistant button: what you say goes to your bot, and the glasses say its answer.
         let assistant = ButtonAssistant(log: assistantLog, onWords: sendToBot)
         let drive = RlDriveResponder()
         // "Hey Meta, call Nico": the glasses ask for the call here.
@@ -327,9 +335,13 @@ final class MytaModel: ObservableObject {
             responders: [SVC_AIRSHIP: receiver, SVC_RLDRIVE: drive, SVC_ASSISTANT: assistant, SVC_CALLS: calls]
         )
         let conn = GlassesConnection(store: store, hosts: hosts)
-        // Register as the glasses' assistant each time the link comes up, while Grok Bot is on.
+        // Register as the glasses' assistant each time the link comes up, while a bot is connected.
         let watch = Task<Void, Never> { [weak self] in
-            await Self.registerWhenReady(conn, assistant, drive) { [weak self] in
+            await Self.registerWhenReady(conn, assistant, drive, back: { [weak self] in
+                // They took longer than the check waits: show that they're connected after all.
+                guard let self, self.glassesStatus == "Not connected" else { return }
+                self.quietCheck()
+            }) { [weak self] in
                 // The glasses went away: the battery shown is no longer true.
                 guard let self, self.activeTask == nil else { return }
                 self.battery = nil
@@ -343,7 +355,7 @@ final class MytaModel: ObservableObject {
 
     /// Register as the glasses' assistant each time the link comes up, while the AI bot is on.
     private static func registerWhenReady(_ conn: GlassesConnection, _ assistant: ButtonAssistant, _ drive: RlDriveResponder,
-                                          lost: @escaping () -> Void) async {
+                                          back: @escaping () -> Void, lost: @escaping () -> Void) async {
         var wasReady = false
         for await st in conn.stateStream() {
             let ready = st.link == .ready
@@ -354,11 +366,12 @@ final class MytaModel: ObservableObject {
                 }
             }
             if !ready, wasReady { PhoneCalls.shared.detach() }
-            if ready, !wasReady, !GrokBot.shared.enabled { assistantLog("No AI bot chosen") }
-            if ready, !wasReady, GrokBot.shared.enabled {
+            if ready, !wasReady, !Bots.shared.enabled { assistantLog("No AI bot chosen") }
+            if ready, !wasReady, Bots.shared.enabled {
                 // Both check the Transcription setting at each press, so changing it needs no reconnect.
                 assistant.setTranscriber(hearOnPhone)
                 assistant.setWarmUp { StayAwake.hold(25); PhoneHearing.warm() }
+                assistant.setUnheard { await Bots.shared.unheard($0) }
                 assistant.setBothVersions { UserDefaults.standard.bool(forKey: "sendBothVersions") }
                 assistant.setCallHandler { names, whatsApp, kind in await PhoneCalls.shared.callByName(names, whatsApp: whatsApp, kind: kind) }
                 assistant.setCustomPhrase(UserDefaults.standard.string(forKey: WakePhraseView.key))
@@ -367,12 +380,14 @@ final class MytaModel: ObservableObject {
             }
             if !ready { assistant.forget() }
             if wasReady, !ready { lost() }
+            if ready, !wasReady { back() }
             wasReady = ready
         }
     }
 
     /// On open, on coming back, or on a tap of the battery chip: connect (or reuse the connection) and read the battery.
     func quietCheck() {
+        forgotPhone = false
         if demo { battery = "80%"; glassesStatus = nil; return }
         guard activeTask == nil, quietTask == nil, !showWelcome, !settingsOpen, ownsGlasses else { return }
         let l = liveConnection()
@@ -398,6 +413,12 @@ final class MytaModel: ObservableObject {
                 if Task.isCancelled { return }
                 guard connected else {
                     glassesStatus = "Not connected"
+                    if phase == .idle {
+                        // Two reasons waiting doesn't fix.
+                        if l.conn.state.diagnosis == .evicted { message = "Your glasses didn't accept this iPhone"; detail = "The Meta AI app may have taken them back. Delete it, then set up your glasses here again." }
+                        else if forgotPhone { message = "Your glasses forgot this iPhone"; detail = FORGET_GLASSES }
+                        else if message == "Your glasses are set up" { detail = "Still waiting for them to connect. Open them, keep them close, and close the Meta AI app if you have it." }
+                    }
                     return
                 }
             }
@@ -433,7 +454,7 @@ final class MytaModel: ObservableObject {
 
     /// Going to the background: with Grok Bot on, stay connected so the button keeps working.
     func enterBackground() {
-        if GrokBot.shared.enabled, live != nil, activeTask == nil {
+        if Bots.shared.enabled, live != nil, activeTask == nil {
             Task { await endQuietCheck() }
         } else {
             cancelQuietCheck()

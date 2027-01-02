@@ -25,6 +25,9 @@ targets:
         product: Develop
       - package: FluidAudio
         product: FluidAudio
+      # Telegram's TinyASR, built by Vendor/build-tinyasr.sh.
+      - framework: Vendor/TinyASR.xcframework
+        embed: false
     sources:
       - path: Sources/App
       - path: Resources/Assets.xcassets
@@ -51,8 +54,8 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: Myta
-        CFBundleShortVersionString: "1.0.2"
-        CFBundleVersion: "46"
+        CFBundleShortVersionString: "1.0.3"
+        CFBundleVersion: "47"
         UIBackgroundModes: [bluetooth-central, fetch]
         BGTaskSchedulerPermittedIdentifiers: [myta.outbox.refresh]
         NSAccessorySetupKitSupports: [WiFi]
@@ -68,8 +71,12 @@ targets:
         UILaunchScreen: {}
         NSBluetoothAlwaysUsageDescription: Myta uses Bluetooth to connect to your Meta smart glasses and import captures.
         NSPhotoLibraryAddUsageDescription: Myta saves imported photos, Live Photos, and videos to your Photos library.
+        NSCameraUsageDescription: Myta reads the setup code your computer shows when you connect your agent.
+        # Agents on your own network, like Hermes on your computer, have no certificate.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
         NSContactsUsageDescription: Myta copies your contacts to your glasses so you can call people by name.
-        NSLocalNetworkUsageDescription: Myta connects to your glasses' local Wi-Fi network for fast photo and video transfers.
+        NSLocalNetworkUsageDescription: Myta connects to your glasses' local Wi-Fi network for fast photo and video transfers, and to an AI agent on your own network if you add one.
         CFBundleDocumentTypes:
           - CFBundleTypeName: Myta Ownership Key
             CFBundleTypeRole: Viewer

@@ -9,6 +9,12 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
     /// The words heard; returns what the glasses should say ("Sent").
     private let onWords: @Sendable (String) async -> String
     private let log: @Sendable (String) -> Void
+    private var unheard: @Sendable (String) async -> Void = { _ in }
+    /// Called with a reply the glasses couldn't say: they went away, or their press was long over.
+    public func setUnheard(_ f: @escaping @Sendable (String) async -> Void) { lock.withLock { unheard = f } }
+    private func missed(_ reply: String) async { await lock.withLock { unheard }(reply) }
+    /// When the microphone last closed: the glasses wait for a reply from then on.
+    nonisolated(unsafe) public static var lastClosed = Date.distantPast
     /// The last press's audio (16 kHz mono), so it can be shared and listened to.
     nonisolated(unsafe) public static var lastAudio: [Float] = []
     /// The last press's packets before decoding, for sharing.
@@ -289,7 +295,7 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
     private func handle(_ l: Link, interaction: String, words: String, mic: MicAudio?) async {
         let reply = words.isEmpty ? "I didn't catch that." : await onWords(words)
         do { try await speak(l, interaction: interaction, transcript: words, text: reply) }
-        catch { log("Couldn't answer on the glasses: \(error)") }
+        catch { log("Couldn't answer on the glasses: \(error)"); await missed(reply) }
     }
 
     /// One press, once the microphone closes: the phone's words when it hears any, else the glasses' final words,
@@ -297,6 +303,7 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
     private func finishPress(_ l: Link, _ mic: MicAudio) async {
         let until = Date().addingTimeInterval(60)
         while !mic.isEnded && Date() < until { try? await Task.sleep(nanoseconds: 50_000_000) }
+        Self.lastClosed = Date()
         let samples = mic.samples()
         log("Microphone closed: \(mic.packetCount) packets, \(String(format: "%.1f", Double(samples.count) / 16000)) s of audio")
         if samples.isEmpty { log("Couldn't decode the audio: \(mic.problem); first packet \(mic.firstBytes)") }
@@ -386,7 +393,7 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
         let message = compose(parts, both: both)
         let reply = await onWords(message)
         do { try await speak(l, interaction: interaction, transcript: words.isEmpty ? message : words, text: reply) }
-        catch { log("Couldn't answer on the glasses: \(error)") }
+        catch { log("Couldn't answer on the glasses: \(error)"); await missed(reply) }
     }
 
     /// The glasses took this press as one of their own commands: answer it briefly, and don't send it to the bot.
@@ -589,7 +596,7 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
             pending = nil
             return p
         }
-        if let p { _ = await onWords(compose(p.parts, both: lock.withLock { bothVersions }())) }
+        if let p { await missed(await onWords(compose(p.parts, both: lock.withLock { bothVersions }()))) }
     }
 
     /// No press came after "Go on": send what there is.
@@ -605,7 +612,7 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
         }
         guard let p else { return }
         log("No more after \"Go on\"; sending")
-        _ = await onWords(compose(p.parts, both: lock.withLock { bothVersions }()))
+        await missed(await onWords(compose(p.parts, both: lock.withLock { bothVersions }())))
     }
 
     /// The parts as one message; with both versions on, the glasses' words underneath when they differ.
@@ -656,7 +663,7 @@ public final class ButtonAssistant: Responder, @unchecked Sendable {
 
     /// The reply in the glasses' own voice: ev71, ev52, ev342, then a VARM that streams nothing and ev60 with the text.
     private func speak(_ l: Link, interaction: String, transcript: String, text: String) async throws {
-        guard let m0 = l.lock.withLock({ l.m0 }) else { return }
+        guard let m0 = l.lock.withLock({ l.m0 }) else { throw TransportClosedException("the glasses are gone") }
         let e71 = ThriftWriter().str(1, interaction).done()
         let e52 = ThriftWriter().str(1, transcript.isEmpty ? text : transcript).i32(2, 0).str(4, "").bool(7, false).str(8, interaction).done()
         let e342 = ThriftWriter().str(1, interaction).bool(2, false).str(3, REPLY_INTENT).bool(4, false).done()

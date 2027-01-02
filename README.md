@@ -21,7 +21,7 @@ Import in one tap, tune every setting, and talk to your own AI. On iPhone and Ma
 
 - 📸 **One-tap import.** Every photo and video comes off the glasses straight into Photos. The glow turns red while it works and green when it's done.
 - 🎬 **Finished, not raw.** Steadied videos, upright photos, Live Photos and a proper landscape crop, all done on your phone.
-- 🤖 **Your AI, not Meta's.** Press the button or say your own wake phrase, and what you say goes to your own bot. Speech is transcribed on the phone, so your voice never leaves it.
+- 🤖 **Your AI, not Meta's.** Press the button or say your own wake phrase, and what you say goes to the bot you pick: ChatGPT, Claude, Muse, Grok, Gemini, Apple Intelligence, OpenClaw, Hermes, Manus, or your own server. The glasses say the answer. Speech can be transcribed on the phone, so your voice never leaves it.
 - 🗣️ **Your own wake phrase.** Swap "Hey Meta" for whatever you like. "Take a photo" and the other built-in commands still work.
 - 📞 **Call by name.** Say "call Mom" and the glasses find her in your phone's contacts.
 - ⚙️ **Every setting that matters.** Buttons, touchpad, camera, sound and more, in a short list that makes sense.
@@ -81,10 +81,13 @@ The rest of this page is for people who want to read or build the code.
 - Don't factory-reset the glasses.
 - Don't open them in the Meta AI app (it takes them back).
 
-**Your own AI bot instead of Meta AI.** Questions go to the owner's own bot ("Ltl"), which runs on Grok Bot and is signed in with their own Cursor account.
-- Speech is transcribed **on the phone** (Parakeet through FluidAudio), so audio never leaves the phone.
-- Only the text goes to the bot.
-- If the phone is offline, notes wait in an outbox and are sent later.
+**Your own AI bot instead of Meta AI.** Questions go to the bot picked in Settings, and the glasses say its answer. One that takes longer than the glasses wait comes as a notification.
+- **Sign in:** ChatGPT, Claude, Muse, ChatGPT dot, Grok Bot. Claude, Muse, the dot and Grok Bot have no official way in for other apps, so those can stop working.
+- **On the iPhone:** Apple Intelligence.
+- **Your agents:** OpenClaw, Hermes, Manus. When one needs approval, the phone asks.
+- **API key:** OpenAI, Claude, Gemini, Grok, OpenRouter, Groq, or any server that speaks Chat Completions.
+- Speech can be transcribed **on the phone**, by [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR) (small, 90+ languages) or Parakeet through FluidAudio (English only, fewer mistakes), so audio never leaves the phone. Only the text goes to the bot.
+- If the phone is offline, questions wait in an outbox and are asked later.
 
 **Your own wake phrase.** "Hey Meta" commands that the glasses handle themselves, like taking a photo or playing music, are left alone. Everything else goes to the bot, and the wake phrase is removed from the message first.
 
@@ -131,11 +134,12 @@ The full history is in `git log`, with one commit per build and messages that sa
 |---|---|
 | `MytaPhone/` | **iPhone app** (its own git repo) |
 | `MytaPhone/Sources/App/` | SwiftUI app; the main files are listed below |
-| `MytaPhone/Sources/Engine/` | Glasses protocol in Swift: `protocol/`, `transport/`, `session/`, `identity/`, `connection/`, `media/`, `settings/`, `importer/`, `assistant/` |
+| `MytaPhone/Sources/Engine/` | Glasses protocol in Swift: `protocol/`, `transport/`, `session/`, `identity/`, `connection/`, `media/`, `settings/`, `importer/`, `assistant/`, `bots/` |
 | `MytaPhone/Sources/Develop/` | Finishing captures (steadying, Live Photos, upright JPEGs) |
 | `MytaPhone/Resources/` | `settings.tsv` and `settings_ui.json` (the settings list and labels), fonts, art, app icon |
-| `MytaPhone/Tests/` | Engine, golden, provisioning, button, contacts, mic and backup tests |
+| `MytaPhone/Tests/` | Engine, golden, provisioning, bot, button, contacts, mic and backup tests |
 | `MytaPhone/project.yml` | XcodeGen project: version, **build number**, packages (FluidAudio, swift-opus) |
+| `MytaPhone/Vendor/` | TinyASR built for iPhone (Telegram, Apache-2.0), and `build-tinyasr.sh`, which builds it |
 | `MytaPhone/tools/gen-tokens.sh` | Writes Meta's app tokens into a gitignored Swift file before archiving |
 | `MytaPhone/install-on-phone.sh` | Installs straight onto the paired iPhone, without TestFlight |
 | `MytaPhone/PORTING_NOTES.md` | Kotlin → Swift file map and porting decisions |
@@ -158,7 +162,9 @@ The full history is in `git log`, with one commit per build and messages that sa
 - `SettingsSheet.swift`: glasses settings, AI bot, transcription, wake phrase, call by name, Disconnect.
 - `Demo.swift`: demo mode.
 - `BluetoothTransport.swift`, `HotspotManager.swift`, `GlassesWaker.swift`: the Bluetooth L2CAP link, joining the glasses' Wi-Fi, and waking up when the glasses connect.
-- `GrokBot.swift`, `Outbox.swift`, `PhoneHearing.swift`, `WakePhraseView.swift`, `PhoneCalls.swift`: the bot, offline sending, on-phone transcription, wake phrase setup, and call by name.
+- `Bots.swift`, `BotSettings.swift`, `BotWeb.swift`: the chosen bot, its conversation, approvals and sign-in screens.
+- `SpeechPack.swift`, `TinyEar.swift`: TinyASR's language files (downloaded and checked on first use) and the model itself.
+- `GrokBot.swift`, `Outbox.swift`, `PhoneHearing.swift`, `WakePhraseView.swift`, `PhoneCalls.swift`: Grok Bot, offline sending, on-phone transcription, wake phrase setup, and call by name.
 - `LoginView.swift`: the one-time Meta login used during New setup.
 - `Style.swift`, `GlassesMark.swift`, `GlassesContours.swift`: fonts, colors, the glasses mark and its glow.
 
@@ -172,7 +178,7 @@ The full history is in `git log`, with one commit per build and messages that sa
   - `recent/`: the latest imports shown in the gallery.
   - `imported.txt`: what has already been imported.
   - `raw/` and `spool/`: work folders.
-- The Keychain holds the sealing key and the Grok Bot token.
+- The Keychain holds the sealing key and the bots' sign-ins and keys.
 - Photos and videos are saved to the Photos library.
 
 **Mac:**

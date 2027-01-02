@@ -229,6 +229,12 @@ public final class BluetoothL2capTransport: NSObject, Transport, CBCentralManage
 
     public func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
         guard !lock.withLock({ closed }) else { return }
+        // The glasses forgot this phone: trying again never works until the phone forgets them too.
+        if (error as? CBError)?.code == .peerRemovedPairingInformation {
+            NotificationCenter.default.post(name: .glassesForgotPhone, object: nil)
+            failConnect(TransportConnectException(.permissionRefused, FORGET_GLASSES))
+            return
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
             guard let self, !self.lock.withLock({ self.closed }) else { return }
             central.connect(peripheral, options: nil)
@@ -485,3 +491,8 @@ private final class L2capStreamChannel: NSObject, AsyncByteChannel, StreamDelega
         }
     }
 }
+
+/// The way out when the glasses dropped their pairing with this phone.
+let FORGET_GLASSES = "In Settings, open Bluetooth, tap \u{24D8} next to your glasses, then Forget This Device. Then try again."
+
+extension Notification.Name { static let glassesForgotPhone = Notification.Name("glassesForgotPhone") }

@@ -193,6 +193,19 @@ final class PressTests: XCTestCase {
         XCTAssertEqual(box.words, ["Sorry, I'm not uh delivered before my flight."])
     }
 
+    /// Nothing follows "Go on": the message goes out with no press left to answer, so its reply isn't dropped.
+    func testReplyWithNoPressLeftIsPassedOn() async throws {
+        let (a, mux, box) = make(phone: nil)
+        let missed = Box()
+        a.setUnheard { r in missed.lock.withLock { missed.words.append(r) } }
+        try await press(a, mux, [msg(MT_STREAM_HEADER, open), msg(MT_STREAM_END, Data()), msg(MT_NET_EVENT, heard("i1", "remind me to"))])
+        let until = Date().addingTimeInterval(6)
+        while missed.lock.withLock({ missed.words.isEmpty }), Date() < until { try? await Task.sleep(nanoseconds: 50_000_000) }
+        XCTAssertEqual(box.said, ["Said \"Go on\""])
+        XCTAssertEqual(box.words, ["remind me to"])
+        XCTAssertEqual(missed.words, ["Sent"])
+    }
+
     /// After "Go on", a "Hey Meta, take a photo" the glasses do themselves still lets the waiting message go out.
     func testGlassesCommandAfterGoOnSendsWaitingMessage() async throws {
         let (a, mux, box) = make(phones: ["Remind me to call", "Take a photo."])

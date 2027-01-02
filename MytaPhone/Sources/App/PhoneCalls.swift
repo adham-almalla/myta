@@ -180,12 +180,14 @@ final class PhoneCalls: NSObject, UNUserNotificationCenterDelegate, @unchecked S
         return nil
     }
 
-    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        guard let s = response.notification.request.content.userInfo["url"] as? String, let url = URL(string: s) else { return }
+    @MainActor func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        let info = response.notification.request.content.userInfo
+        if let a = info["approval"] as? String { return await Bots.shared.answered(response.actionIdentifier, a) }
+        guard let s = info["url"] as? String, let url = URL(string: s) else { return }
         await MainActor.run { UIApplication.shared.open(url) }
     }
 
-    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+    @MainActor func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         [.banner, .sound]
     }
 }

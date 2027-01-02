@@ -67,6 +67,7 @@ struct MainView: View {
         .onChange(of: showSettings) { _, open in
             if !open { model.settingsClosed() }
         }
+        .botApprovals(!showSettings)
         .sheet(isPresented: $showSettings) {
             SettingsSheet(store: model.store, busy: $model.settingsOpen)
         }

@@ -100,6 +100,9 @@ public final class WebLoginSource: TokenSource, @unchecked Sendable {
         lock.withLock { frla = value }
     }
 
+    /// The login itself, for the one thing that keeps it (Muse), and forgotten here.
+    public func take() -> String? { lock.withLock { defer { frla = nil }; return frla } }
+
     /// Forget the login.
     public func logOut() { lock.withLock { frla = nil } }
 }
